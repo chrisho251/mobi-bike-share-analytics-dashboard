@@ -180,7 +180,10 @@ def action_tables(frame: pd.DataFrame) -> tuple[str, pd.DataFrame, pd.DataFrame]
 
 
 def accuracy_headline(hourly: pd.DataFrame) -> str:
-    """Summarises the error of each forecast type over the last 7 days.
+    """Summarises the error of each forecast type over the last 24 hours.
+
+    The chart keeps 7 days; the headline uses the same 24-hour window as the
+    per-station selection, so it reflects the current models.
 
     Args:
         hourly: Output of queries.accuracy().
@@ -191,11 +194,12 @@ def accuracy_headline(hourly: pd.DataFrame) -> str:
     """
     if hourly.empty:
         return NO_FORECAST_MESSAGE
-    weights = hourly["n"]
-    mae = hourly[["baseline", "model", "corrected"]].multiply(weights, axis=0).sum() / weights.sum()
+    recent = hourly[hourly["hour"] > hourly["hour"].max() - pd.Timedelta(hours=24)]
+    weights = recent["n"]
+    mae = recent[["baseline", "model", "corrected"]].multiply(weights, axis=0).sum() / weights.sum()
     gain = (1 - mae["corrected"] / mae["baseline"]) * 100
     return (
-        f"**Mean error over 7 days (bikes, lower is better)** | baseline "
+        f"**Mean error over the last 24 h (bikes, lower is better)** | baseline "
         f"**{mae['baseline']:.3f}** | model **{mae['model']:.3f}** | corrected "
         f"**{mae['corrected']:.3f}** ({gain:+.1f}% vs baseline) | "
         f"{int(weights.sum()):,} forecasts scored"
