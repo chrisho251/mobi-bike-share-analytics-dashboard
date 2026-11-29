@@ -129,22 +129,23 @@ model was tested first and rejected, because it raised the error from 0.66 to
 Mean absolute error in bikes, 60 minutes ahead; lower is better.
 
 **Simulated network**, 21 days replayed as if live, with the model retrained
-daily (`simulation/replay.py`, run of 28 November 2026):
+daily. The simulation is seeded, so these commands reproduce the table exactly:
+`simulation/generate.py --end "2026-11-29 22:50"`, then `simulation/replay.py`.
 
 | Week | Baseline | Model | Corrected | Corrected vs baseline |
 |---|---|---|---|---|
-| 1 | 1.069 | 1.020 | 1.024 | -4.3 % |
-| 2 | 1.108 | 1.007 | 1.015 | -8.4 % |
-| 3 | 1.090 | 0.992 | 0.998 | -8.4 % |
+| 1 | 1.086 | 1.056 | 1.058 | -2.6 % |
+| 2 | 1.106 | 1.011 | 1.022 | -7.6 % |
+| 3 | 1.114 | 1.005 | 1.016 | -8.8 % |
 
-**Live network**, 22 to 28 November 2026: model error on held-out data versus the
-baseline, over 483 training runs, from the pipeline logs.
+**Live network**, 22 to 29 November 2026: model error on held-out data versus the
+baseline, over 502 training runs, from the `model_runs` table.
 
 | Period | Runs | Model vs baseline |
 |---|---|---|
-| First model (squared error), to 23 Nov 21:45 | 170 | 23 % worse |
+| First model (squared error), to 23 Nov 21:45 | 172 | 25 % worse |
 | Redesigned model, first two days (to 25 Nov 14:30) | 244 | 0.8 % worse |
-| Redesigned model, retrained hourly (from 25 Nov 14:30) | 69 | 0.1 % worse |
+| Redesigned model, retrained hourly (from 25 Nov 14:30) | 86 | 0.2 % worse |
 
 The large step is a change of method made by the team after the logged scores
 showed the first model failing, not the model learning. Since then the model is
