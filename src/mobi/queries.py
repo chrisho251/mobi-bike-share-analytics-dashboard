@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import case, func, select
 
-from mobi import features
+from mobi import features, forecast
 from mobi.db import get_engine, model_runs, predictions_log, station_status, stations, weather_hourly
 
 LOCAL_TZ = features.LOCAL_TZ
@@ -140,62 +140,83 @@ def network_timeline(hours: int = 24, area: str | None = None) -> pd.DataFrame:
     return frame
 
 
-def _scored_forecasts(hours: int) -> pd.DataFrame:
-    """Reads forecasts with a known outcome whose target time is recent."""
-    since = _since(hours)
+@ttl_cache(300)
+def forecast_errors(days: int = 14) -> pd.DataFrame:
+    """Sums the errors of scored forecasts per target time and area.
+
+    The database does the summing, so the dashboard holds a few thousand rows
+    instead of every single forecast.
+
+    Args:
+        days: How far back to look, by forecast target time. Forecasts are kept
+            for 14 days.
+
+    Returns:
+        Columns time (Vancouver), area, n (forecasts), baseline, model,
+        corrected (summed absolute errors), actual, pred_baseline and
+        pred_corrected (summed bikes). Empty before any scoring.
+    """
+    since = _since(24 * days)
     if since is None:
         return pd.DataFrame()
     p = predictions_log.c
     frame = features.read_query(
-        select(p.station_id, p.target_time, p.actual, p.pred_baseline, p.pred_model, p.pred_corrected)
+        select(
+            p.target_time.label("time"),
+            stations.c.area,
+            func.count().label("n"),
+            func.sum(func.abs(p.actual - p.pred_baseline)).label("baseline"),
+            func.sum(func.abs(p.actual - p.pred_model)).label("model"),
+            func.sum(func.abs(p.actual - p.pred_corrected)).label("corrected"),
+            func.sum(p.actual).label("actual"),
+            func.sum(p.pred_baseline).label("pred_baseline"),
+            func.sum(p.pred_corrected).label("pred_corrected"),
+        )
+        .join(stations, stations.c.station_id == p.station_id)
         .where(p.actual.is_not(None), p.target_time >= since)
+        .group_by(p.target_time, stations.c.area)
+        .order_by(p.target_time)
     )
-    for name in ("baseline", "model", "corrected"):
-        frame[name] = (frame["actual"] - frame[f"pred_{name}"]).abs()
+    if not frame.empty:
+        frame["time"] = to_local(frame["time"])
     return frame
 
 
 @ttl_cache(300)
-def accuracy(hours: int = 24 * 7) -> pd.DataFrame:
-    """Returns the mean absolute error of each forecast type, per hour.
+def station_trust() -> pd.DataFrame:
+    """Returns which forecast the correction uses at each station now.
 
-    Args:
-        hours: How far back to look, by forecast target time.
+    Applies the pipeline's own rule (forecast.trusted_stations) to the scored
+    forecasts of the last forecast.SELECTION_WINDOW.
 
     Returns:
-        Columns hour (Vancouver), baseline, model, corrected (mean absolute
-        error in bikes) and n (forecasts scored). Empty before any scoring.
+        Columns station_id, name, area, n, baseline and model (mean absolute
+        error) and trusted (True where the model is used). Empty before any
+        scoring.
     """
-    scored = _scored_forecasts(hours)
-    if scored.empty:
+    since = _since(forecast.SELECTION_WINDOW.total_seconds() / 3600)
+    if since is None:
         return pd.DataFrame()
-    scored["hour"] = pd.to_datetime(scored["target_time"]).dt.floor("h")
-    grouped = scored.groupby("hour")
-    hourly = grouped[["baseline", "model", "corrected"]].mean().join(grouped.size().rename("n"))
-    hourly = hourly.reset_index()
-    hourly["hour"] = to_local(hourly["hour"])
-    return hourly
+    p = predictions_log.c
+    frame = features.read_query(
+        select(
+            p.station_id,
+            stations.c.name,
+            stations.c.area,
+            func.count().label("n"),
+            func.avg(func.abs(p.actual - p.pred_baseline)).label("baseline"),
+            func.avg(func.abs(p.actual - p.pred_model)).label("model"),
+        )
+        .join(stations, stations.c.station_id == p.station_id)
+        .where(p.actual.is_not(None), p.target_time > since)
+        .group_by(p.station_id, stations.c.name, stations.c.area)
+    )
+    frame["trusted"] = (frame["n"] >= forecast.SELECTION_MIN_FORECASTS) & (frame["model"] < frame["baseline"])
+    return frame
 
 
 @ttl_cache(300)
-def accuracy_by_area(hours: int = 24) -> pd.DataFrame:
-    """Returns the mean absolute error of each forecast type, per area.
-
-    Args:
-        hours: How far back to look, by forecast target time.
-
-    Returns:
-        Columns area, baseline, model, corrected. Empty before any scoring.
-    """
-    scored = _scored_forecasts(hours)
-    if scored.empty:
-        return pd.DataFrame()
-    scored = scored.merge(features.load_stations()[["station_id", "area"]], on="station_id")
-    return scored.groupby("area")[["baseline", "model", "corrected"]].mean().reset_index()
-
-
-@ttl_cache(300)
-def model_history(limit: int = 200) -> pd.DataFrame:
+def model_history(limit: int = 2000) -> pd.DataFrame:
     """Returns the most recent training runs, oldest first.
 
     Args:
@@ -501,7 +522,7 @@ def station_history(station_id: str, hours: int = 24) -> tuple[pd.DataFrame, pd.
 
     Returns:
         A tuple (history, forecasts): history has time and num_bikes;
-        forecasts has time, pred_baseline, pred_corrected and actual. Times are
+        forecasts has time, pred_baseline, pred_model, pred_corrected and actual. Times are
         Vancouver local time.
     """
     since = _since(hours)
@@ -514,7 +535,7 @@ def station_history(station_id: str, hours: int = 24) -> tuple[pd.DataFrame, pd.
         .order_by(s.snapshot_time)
     )
     forecasts = features.read_query(
-        select(p.target_time.label("time"), p.pred_baseline, p.pred_corrected, p.actual)
+        select(p.target_time.label("time"), p.pred_baseline, p.pred_model, p.pred_corrected, p.actual)
         .where(p.station_id == station_id, p.target_time >= since)
         .order_by(p.target_time)
     )

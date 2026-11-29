@@ -40,14 +40,16 @@ the result into a list of bike moves.
 
 ## Dashboard
 
-Six tabs, refreshed every minute:
+Six tabs, refreshed every minute. An area filter applies to the first four;
+each tab adds its own controls (station state, risk, van capacity and number of
+trips, date range, station and forecast).
 
 | Tab | For | Shows |
 |---|---|---|
 | Live Overview | dispatcher | station map coloured by fill level; empty and full stations over 24 h |
 | Next-Hour Actions | dispatcher | the problem and the first action in words; suggested van trips; stations at risk, each with a suggested action |
-| Forecast Accuracy | data team | error of the three forecasts per hour and per area; held-out error of each training run |
-| Station Explorer | both | one station's bikes over 24 h with the forecasts made an hour earlier |
+| Forecast Accuracy | data team | error versus the baseline over time; predicted versus actual bikes; error per hour and per area for any dates; every training run; which forecast each station uses now |
+| Station Explorer | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
 | Demand Patterns | planning | fill level by area and hour of day; activity in dry and rainy hours |
 | Monitoring | operations | status tiles (data age, completeness, stations, weather, model, scoring); data collected per day; stations reporting |
 
@@ -140,6 +142,7 @@ src/mobi/
   forecast.py    training, forecasting, correction, scoring
   pipeline.py    one collection, forecasting and pruning cycle (entry point)
   actions.py     rebalancing rules
+  accuracy.py    summaries of scored forecasts (dashboard)
   queries.py     read-only, cached dashboard queries
   app.py         Gradio dashboard (entry point)
 simulation/      synthetic network generator and forecast replay

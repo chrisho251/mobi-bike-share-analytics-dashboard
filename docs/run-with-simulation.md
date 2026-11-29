@@ -98,7 +98,7 @@ source. Stop the server with `Ctrl+C`.
 |---|---|
 | Live Overview | Station map coloured by fill level; empty and full stations over 24 h. |
 | Next-Hour Actions | The problem and first action; van trips and stations at risk. Change the van capacity and the trips available. |
-| Forecast Accuracy | Error of baseline, model and corrected forecasts per hour and per area; held-out error of each training run. |
+| Forecast Accuracy | Whether the forecasts improve against the baseline; predicted versus actual bikes. Pick a period or custom dates. |
 | Station Explorer | Pick a station: its bikes over 24 h with the forecasts made an hour earlier. |
 | Demand Patterns | Fill level by area and hour; activity in dry vs rainy hours. |
 | Monitoring | Status board (green / amber / red tiles), data collected per day, stations reporting. |

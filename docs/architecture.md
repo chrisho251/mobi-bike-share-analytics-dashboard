@@ -90,14 +90,15 @@ pipeline refuses to write live snapshots into the simulation database.
 
 A Gradio app (`mobi.app`) reads the database only and refreshes every 60
 seconds. Query results are cached for 30 seconds (live data) to 10 minutes
-(seven-day analyses). Eleven panels in six tabs serve three audiences:
+(seven-day analyses). Nineteen panels in six tabs serve three audiences. An area
+filter above the tabs applies to the first four:
 
 | Tab | Panels | Audience |
 |---|---|---|
 | Live Overview | station map by fill level; empty and full stations over 24 h | dispatcher |
 | Next-Hour Actions | problem and first action; suggested van trips; stations at risk with an action each. Controls: risk, van capacity, trips available | dispatcher |
-| Forecast Accuracy | error per hour (7 days); error by area (24 h); training runs | data team |
-| Station Explorer | one station's bikes and forecasts (24 h) | both |
+| Forecast Accuracy | error versus the baseline (rolling 24 h); predicted versus actual bikes; error per hour and by area; training runs; forecast used per station. Controls: period or custom dates | data team |
+| Station Explorer | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
 | Demand Patterns | fill level by area and hour; activity in dry vs rainy hours | planning |
 | Monitoring | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog); share of expected snapshots collected per day; stations reporting per snapshot | operations |
 
