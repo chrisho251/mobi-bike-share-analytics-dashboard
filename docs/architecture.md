@@ -95,7 +95,7 @@ seconds. Query results are cached for 30 seconds (live data) to 10 minutes
 | Tab | Panels | Audience |
 |---|---|---|
 | Live Overview | station map by fill level; empty and full stations over 24 h | dispatcher |
-| Next-Hour Actions | suggested van trips; stations at risk | dispatcher |
+| Next-Hour Actions | problem and first action; suggested van trips; stations at risk with an action each. Controls: risk, van capacity, trips available | dispatcher |
 | Forecast Accuracy | error per hour (7 days); error by area (24 h); training runs | data team |
 | Station Explorer | one station's bikes and forecasts (24 h) | both |
 | Demand Patterns | fill level by area and hour; activity in dry vs rainy hours | planning |

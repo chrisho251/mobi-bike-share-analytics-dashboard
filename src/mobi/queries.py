@@ -108,11 +108,12 @@ def overview() -> pd.DataFrame:
 
 
 @ttl_cache(60)
-def network_timeline(hours: int = 24) -> pd.DataFrame:
+def network_timeline(hours: int = 24, area: str | None = None) -> pd.DataFrame:
     """Counts empty and full stations at every snapshot.
 
     Args:
         hours: Length of the window, ending at the newest snapshot.
+        area: Count only the stations of this area. None counts all.
 
     Returns:
         Columns time (Vancouver), empty, full and bikes.
@@ -121,6 +122,9 @@ def network_timeline(hours: int = 24) -> pd.DataFrame:
     if since is None:
         return pd.DataFrame()
     c = station_status.c
+    in_area = []
+    if area is not None:
+        in_area.append(c.station_id.in_(select(stations.c.station_id).where(stations.c.area == area)))
     frame = features.read_query(
         select(
             c.snapshot_time.label("time"),
@@ -128,7 +132,7 @@ def network_timeline(hours: int = 24) -> pd.DataFrame:
             func.sum(case((c.num_docks == 0, 1), else_=0)).label("full"),
             func.sum(c.num_bikes).label("bikes"),
         )
-        .where(c.snapshot_time >= since)
+        .where(c.snapshot_time >= since, *in_area)
         .group_by(c.snapshot_time)
         .order_by(c.snapshot_time)
     )

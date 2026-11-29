@@ -45,7 +45,7 @@ Six tabs, refreshed every minute:
 | Tab | For | Shows |
 |---|---|---|
 | Live Overview | dispatcher | station map coloured by fill level; empty and full stations over 24 h |
-| Next-Hour Actions | dispatcher | suggested van trips; stations at risk in the next hour, most urgent first |
+| Next-Hour Actions | dispatcher | the problem and the first action in words; suggested van trips; stations at risk, each with a suggested action |
 | Forecast Accuracy | data team | error of the three forecasts per hour and per area; held-out error of each training run |
 | Station Explorer | both | one station's bikes over 24 h with the forecasts made an hour earlier |
 | Demand Patterns | planning | fill level by area and hour of day; activity in dry and rainy hours |

@@ -1,13 +1,14 @@
 """Gradio dashboard for Mobi dispatchers and the team running the pipeline.
 
-Eleven panels in six tabs:
+Sixteen panels in six tabs:
 
 * Live Overview     - station map; empty/full stations over the last 24 h.
-* Next-Hour Actions - suggested van trips; stations at risk.
+* Next-Hour Actions - the problem and first action; van trips; stations at risk.
 * Forecast Accuracy - error per hour; error per area; model training runs.
 * Station Explorer  - one station's bikes and forecasts.
-* Demand Patterns   - fill level by area and hour; activity in dry vs rain.
-* Monitoring        - status board; daily data completeness; stations reporting.
+* Demand Patterns   - fill level by area and hour; activity in dry vs rain;
+                      where bikes leave and arrive on weekdays.
+* Monitoring        - status board with database size; daily data completeness; stations reporting.
 
 Run with: uv run --extra app python -m mobi.app
 """
@@ -24,9 +25,26 @@ from mobi.ingest import utcnow
 from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
 
 REFRESH_SECONDS = 60
-MAX_TRIPS_SHOWN = 25
+MAX_TRIPS = 25
+DEFAULT_TRIPS = 10
+ALL_AREAS = "All areas"
+ALL_STATIONS = "All stations"
+EMPTY_NOW = "Empty now"
+FULL_NOW = "Full now"
+AT_RISK = "At risk in the next hour"
+MAP_FILTERS = [ALL_STATIONS, EMPTY_NOW, FULL_NOW, AT_RISK]
+ALL_RISKS = "All risks"
+TRIP_HEADERS = {
+    "trip": "Trip", "pickup": "Pick up at", "bikes": "Bikes", "drop_offs": "Drop off at (bikes)",
+    "farthest_km": "Farthest (km)", "reason": "Fixes",
+}
+RISK_HEADERS = {
+    "station": "Station", "area": "Area", "bikes_now": "Bikes now", "forecast_bikes": "In 1 hour",
+    "capacity": "Docks", "forecast_full_pct": "Full (%)", "risk": "Risk", "action": "Suggested action",
+}
 IS_SIMULATION = config.is_simulation()
 
+RESIZE_PLOTS = "() => { setTimeout(() => window.dispatchEvent(new Event('resize')), 200); }"
 AUDIENCE = """**Who it is for:** the dispatchers who send Mobi's vans around Vancouver.
 
 **The problem:** riders cannot rent from an empty station or return a bike to a full one,
@@ -39,7 +57,6 @@ DECISIONS = """**What it helps them decide, every hour:**
 2. Which van trips come first, with how many bikes? *Next-Hour Actions*
 3. Can the forecast be trusted, or is "no change" safer? *Forecast Accuracy, Station Explorer*
 4. Planners: which areas and hours need a van as routine? *Demand Patterns*"""
-
 # Forecast colours are fixed per series: the baseline is a neutral reference.
 SERIES_COLORS = {"baseline": "#8a8984", "model": "#2a78d6", "corrected": "#eb6834"}
 WEATHER_COLORS = {"Dry": "#eda100", "Rain": "#2a78d6"}
@@ -107,17 +124,64 @@ def live_kpis(frame: pd.DataFrame) -> str:
     )
 
 
-def station_map(frame: pd.DataFrame) -> go.Figure | None:
-    """Draws every station on a map, coloured by how full it is.
+def filter_area(frame: pd.DataFrame, area: str) -> pd.DataFrame:
+    """Keeps the stations of one area, or all for ALL_AREAS."""
+    if frame.empty or area == ALL_AREAS:
+        return frame
+    return frame[frame["area"] == area]
+
+
+def filter_stations(frame: pd.DataFrame, show: str) -> pd.DataFrame:
+    """Keeps the stations in one state.
 
     Args:
         frame: Output of queries.overview().
+        show: One of MAP_FILTERS.
+
+    Returns:
+        The matching rows.
+    """
+    if show == EMPTY_NOW:
+        return frame[frame["num_bikes"] == 0]
+    if show == FULL_NOW:
+        return frame[frame["num_docks"] == 0]
+    if show == AT_RISK:
+        risks = actions.at_risk_stations(frame)
+        return frame[frame["name"].isin(risks["station"])] if not risks.empty else frame.iloc[0:0]
+    return frame
+
+
+def map_view(frame: pd.DataFrame, area: str) -> dict:
+    """Returns the map centre and zoom for an area."""
+    if area == ALL_AREAS:
+        return {"center": {"lat": config.VANCOUVER_LAT, "lon": config.VANCOUVER_LON}, "zoom": 11.6}
+    return {"center": {"lat": frame["lat"].mean(), "lon": frame["lon"].mean()}, "zoom": 12}
+
+
+def station_map(frame: pd.DataFrame, show: str = ALL_STATIONS, area: str = ALL_AREAS) -> go.Figure | None:
+    """Draws the stations on a map, coloured by how full they are.
+
+    Args:
+        frame: Output of queries.overview().
+        show: One of MAP_FILTERS.
+        area: The area the frame was filtered to, which sets the view.
 
     Returns:
         A Plotly map, or None without data.
     """
     if frame.empty:
         return None
+    view = map_view(frame, area)
+    frame = filter_stations(frame, show)
+    if frame.empty:
+        # An empty frame has no colour values to plot: keep the bare map.
+        figure = go.Figure(go.Scattermap())
+        figure.update_layout(
+            height=520, margin={"l": 0, "r": 0, "t": 36, "b": 0},
+            title={"text": f"No station matches \"{show}\" right now", "font": {"size": 14}},
+            map={"style": "open-street-map", **view},
+        )
+        return figure
     frame = frame.assign(fill_percent=(frame["fill_ratio"] * 100).round())
     figure = px.scatter_map(
         frame,
@@ -127,10 +191,12 @@ def station_map(frame: pd.DataFrame) -> go.Figure | None:
         range_color=(0, 100),
         color_continuous_scale="Viridis",
         hover_name="name",
-        hover_data={"num_bikes": True, "num_docks": True, "lat": False, "lon": False},
-        labels={"fill_percent": "Full (%)", "num_bikes": "Bikes", "num_docks": "Free docks"},
-        center={"lat": config.VANCOUVER_LAT, "lon": config.VANCOUVER_LON},
-        zoom=11.6,
+        hover_data={"num_bikes": True, "num_docks": True, "pred_corrected": ":.1f", "lat": False, "lon": False},
+        labels={
+            "fill_percent": "Full (%)", "num_bikes": "Bikes", "num_docks": "Free docks",
+            "pred_corrected": "Bikes in 1 hour",
+        },
+        **view,
         height=520,
         map_style="open-street-map",
     )
@@ -139,13 +205,16 @@ def station_map(frame: pd.DataFrame) -> go.Figure | None:
     return figure
 
 
-def empty_full_chart() -> go.Figure | None:
+def empty_full_chart(area: str = ALL_AREAS) -> go.Figure | None:
     """Plots how many stations were empty or full over the last 24 hours.
+
+    Args:
+        area: An area name, or ALL_AREAS.
 
     Returns:
         A line chart, or None without data.
     """
-    timeline = queries.network_timeline()
+    timeline = queries.network_timeline(24, None if area == ALL_AREAS else area)
     if timeline.empty:
         return None
     long = timeline.melt(id_vars="time", value_vars=["empty", "full"], var_name="state", value_name="stations")
@@ -164,30 +233,81 @@ def empty_full_chart() -> go.Figure | None:
 # ------------------------------------------------------------ Next-Hour Actions
 
 
-def action_tables(frame: pd.DataFrame) -> tuple[str, pd.DataFrame, pd.DataFrame]:
-    """Builds the headline and both tables of the actions tab.
+def problem_summary(risks: pd.DataFrame, trips: pd.DataFrame, moves: pd.DataFrame, target: pd.Timestamp) -> str:
+    """Words the problem and the first action.
+
+    Args:
+        risks: Output of actions.suggest_actions(), filtered.
+        trips: Output of actions.plan_trips(), limited to the trips available.
+        moves: The filtered moves behind all trips.
+        target: The Vancouver time the forecast is for.
+
+    Returns:
+        Markdown with the problem, the first action and what the trips cover.
+    """
+    if risks.empty:
+        return f"**Forecast for {target:%H:%M}:** no station in this selection is at risk. No action needed."
+    counts = risks["risk"].value_counts()
+    stuck = int(risks["action"].str.startswith("No ").sum())
+    lines = [
+        f"**Problem (forecast for {target:%H:%M}).** **{counts.get(actions.EMPTY_SOON, 0)}** stations will be "
+        f"nearly empty and **{counts.get(actions.FULL_SOON, 0)}** nearly full."
+    ]
+    if trips.empty:
+        lines.append("**Action.** No van trip within 2 km can fix these stations.")
+    else:
+        first = trips.iloc[0]
+        lines.append(
+            f"**First action.** Collect **{first['bikes']}** bikes at **{first['pickup']}** and deliver to "
+            f"{first['drop_offs']}."
+        )
+        lines.append(
+            f"**What the {len(trips)} most urgent trips achieve.** Together they move **{int(trips['bikes'].sum())}** of the "
+            f"**{int(moves['bikes'].sum())}** bikes that should move."
+        )
+    if stuck:
+        lines.append(
+            f"**Left over.** {stuck} stations have no suitable station within {actions.MAX_KM:g} km "
+            "(see the action column): send a van from farther away, or point riders to a neighbouring station."
+        )
+    return "\n\n".join(lines)
+
+
+def action_tables(
+    frame: pd.DataFrame,
+    area: str = ALL_AREAS,
+    risk: str = ALL_RISKS,
+    van_capacity: int = actions.VAN_CAPACITY,
+    trips_available: int = DEFAULT_TRIPS,
+) -> tuple[str, pd.DataFrame, pd.DataFrame]:
+    """Builds the summary and both tables of the actions tab.
 
     Args:
         frame: Output of queries.overview().
+        area: An area name, or ALL_AREAS.
+        risk: A risk label of actions, or ALL_RISKS.
+        van_capacity: Bikes one van carries per trip.
+        trips_available: How many trips the vans can make this hour.
 
     Returns:
-        A tuple (headline Markdown, suggested van trips, stations at risk).
+        A tuple (summary Markdown, suggested van trips, stations at risk).
     """
     if frame.empty or frame["pred_corrected"].isna().all():
         return "No forecast yet.", pd.DataFrame(), pd.DataFrame()
-    risks = actions.at_risk_stations(frame)
     moves = actions.plan_moves(frame)
-    trips = actions.plan_trips(moves)
-    counts = risks["risk"].value_counts() if not risks.empty else pd.Series(dtype=int)
-    target = _local(frame["target_time"].dropna().iloc[0])
-    headline = (
-        f"**Forecast for {target:%H:%M}** | **{counts.get(actions.EMPTY_SOON, 0)}** stations "
-        f"running low, **{counts.get(actions.FULL_SOON, 0)}** nearly full | "
-        f"**{int(moves['bikes'].sum())}** bikes to move in **{len(trips)}** van trips "
-        f"(up to {actions.VAN_CAPACITY} bikes each), the "
-        f"{min(len(trips), MAX_TRIPS_SHOWN)} most urgent shown"
+    risks = actions.suggest_actions(actions.at_risk_stations(frame), moves)
+    if not risks.empty:
+        if area != ALL_AREAS:
+            risks = risks[risks["area"] == area]
+        if risk != ALL_RISKS:
+            risks = risks[risks["risk"] == risk]
+    moves = actions.filter_moves(
+        moves, frame, None if area == ALL_AREAS else area, None if risk == ALL_RISKS else risk
     )
-    return headline, trips.head(MAX_TRIPS_SHOWN), risks
+    trips = actions.plan_trips(moves, int(van_capacity)).head(int(trips_available))
+    target = _local(frame["target_time"].dropna().iloc[0])
+    summary = problem_summary(risks, trips, moves, target)
+    return summary, trips.rename(columns=TRIP_HEADERS), risks.rename(columns=RISK_HEADERS)
 
 
 # ------------------------------------------------------------ Forecast Accuracy
@@ -691,26 +811,30 @@ def stations_chart() -> go.Figure | None:
 # ------------------------------------------------------------------ Layout
 
 
+def refresh_live(area: str, show: str) -> tuple:
+    """Recomputes the Live Overview for the chosen area and station state."""
+    frame = filter_area(queries.overview(), area)
+    return live_kpis(frame), station_map(frame, show, area), empty_full_chart(area)
+
+
+def refresh_actions(area: str, risk: str, van_capacity: int, trips_available: int) -> tuple:
+    """Recomputes the Next-Hour Actions tab for its filters."""
+    return action_tables(queries.overview(), area, risk, van_capacity, trips_available)
+
+
+def refresh_accuracy() -> tuple:
+    """Recomputes the Forecast Accuracy tab."""
+    hourly = queries.accuracy()
+    return accuracy_headline(hourly), accuracy_chart(hourly), area_error_chart(), training_chart()
+
+
 def refresh_all() -> tuple:
-    """Recomputes every panel except the station explorer.
+    """Recomputes the tabs without filters.
 
     Returns:
-        The values for the outputs listed in build_app, in order.
+        The values for Demand Patterns and Monitoring, in layout order.
     """
-    frame = queries.overview()
-    hourly = queries.accuracy()
-    headline, moves, risks = action_tables(frame)
     return (
-        live_kpis(frame),
-        station_map(frame),
-        empty_full_chart(),
-        headline,
-        moves,
-        risks,
-        accuracy_headline(hourly),
-        accuracy_chart(hourly),
-        area_error_chart(),
-        training_chart(),
         fill_heatmap(),
         activity_chart(),
         monitoring_cards(),
@@ -719,13 +843,21 @@ def refresh_all() -> tuple:
     )
 
 
+def station_choices(area: str, current: str | None):
+    """Limits the station dropdown to an area, keeping the choice if it is there."""
+    names = sorted(filter_area(features.load_stations(), area)["name"].tolist())
+    return gr.update(choices=names, value=current if current in names else (names[0] if names else None))
+
+
 def build_app() -> gr.Blocks:
     """Builds the dashboard layout and wires its refresh logic.
 
     Returns:
         The Gradio app, ready to launch.
     """
-    names = sorted(features.load_stations()["name"].tolist())
+    stations = features.load_stations()
+    names = sorted(stations["name"].tolist())
+    areas = [ALL_AREAS, *sorted(stations["area"].dropna().unique())]
     with gr.Blocks(title="Mobi Rebalancing Dashboard") as demo:
         gr.Markdown("# Mobi bike-share rebalancing dashboard")
         with gr.Row():
@@ -734,18 +866,40 @@ def build_app() -> gr.Blocks:
         if IS_SIMULATION:
             gr.Markdown("**SIMULATION MODE:** showing synthetic data from `simulation/`, not the live network.")
         timer = gr.Timer(REFRESH_SECONDS)
+        area = gr.Dropdown(
+            choices=areas, value=ALL_AREAS, label="Area",
+            info="Applies to Live Overview, Next-Hour Actions and Station Explorer.",
+        )
 
-        with gr.Tab("Live Overview"):
+        with gr.Tab("Live Overview") as live_tab:
+            gr.Markdown("**Where is the problem now?** Dark stations are running empty, yellow ones are full.")
+            show = gr.Dropdown(choices=MAP_FILTERS, value=ALL_STATIONS, label="Show on the map")
             kpis = gr.Markdown()
             map_plot = gr.Plot(label="Stations by fill level")
             empty_full_plot = gr.Plot(label="Empty and full stations, last 24 h")
 
-        with gr.Tab("Next-Hour Actions"):
-            actions_headline = gr.Markdown()
-            moves_table = gr.Dataframe(label="Suggested van trips", interactive=False)
-            risk_table = gr.Dataframe(label="Stations at risk in the next hour", interactive=False)
+        with gr.Tab("Next-Hour Actions") as actions_tab:
+            with gr.Row():
+                risk = gr.Dropdown(
+                    choices=[ALL_RISKS, actions.EMPTY_SOON, actions.FULL_SOON], value=ALL_RISKS, label="Risk"
+                )
+                van_capacity = gr.Slider(
+                    5, 40, value=actions.VAN_CAPACITY, step=1, label="Bikes a van carries per trip"
+                )
+                trips_available = gr.Slider(
+                    1, MAX_TRIPS, value=DEFAULT_TRIPS, step=1, label="Van trips possible this hour"
+                )
+            actions_summary = gr.Markdown()
+            moves_table = gr.Dataframe(
+                label="Suggested van trips, most urgent first", interactive=False, wrap=True,
+                column_widths=["6%", "22%", "7%", "37%", "11%", "17%"],
+            )
+            risk_table = gr.Dataframe(
+                label="Stations at risk in the next hour, with the suggested action", interactive=False, wrap=True,
+                column_widths=["17%", "15%", "8%", "8%", "7%", "7%", "10%", "28%"],
+            )
 
-        with gr.Tab("Forecast Accuracy"):
+        with gr.Tab("Forecast Accuracy") as accuracy_tab:
             gr.Markdown(
                 "Three forecasts are logged for every station each 10 minutes: the "
                 "**baseline** (bikes stay as they are), the **model**, and the "
@@ -757,11 +911,11 @@ def build_app() -> gr.Blocks:
             area_plot = gr.Plot(label="Error by area, last 24 h")
             training_plot = gr.Plot(label="Training runs: held-out error")
 
-        with gr.Tab("Station Explorer"):
+        with gr.Tab("Station Explorer") as explorer_tab:
             picker = gr.Dropdown(choices=names, value=names[0] if names else None, label="Station")
             station_plot = gr.Plot(label="Bikes and forecasts, last 24 h")
 
-        with gr.Tab("Demand Patterns"):
+        with gr.Tab("Demand Patterns") as demand_tab:
             heatmap_plot = gr.Plot(label="Average fill level by area and hour, last 7 days")
             activity_plot = gr.Plot(label="Network activity by hour: dry vs rain, last 7 days")
             gr.Markdown(FLOW_NOTE)
@@ -770,7 +924,7 @@ def build_app() -> gr.Blocks:
                 evening_plot = gr.Plot(label="Evening, 16:00 to 19:00")
             flow_plot = gr.Plot(label="Net bikes gained per area and weekday hour")
 
-        with gr.Tab("Monitoring"):
+        with gr.Tab("Monitoring") as monitoring_tab:
             gr.Markdown(
                 "Is the pipeline healthy? Green tiles need no action; amber and red "
                 "ones say what to check. Times are Vancouver time."
@@ -779,20 +933,37 @@ def build_app() -> gr.Blocks:
             completeness_plot = gr.Plot(label="Data collected per day (100% = a snapshot every 10 minutes)")
             stations_plot = gr.Plot(label="Stations reporting per snapshot, last 48 h")
 
-        outputs = [
-            kpis, map_plot, empty_full_plot,
-            actions_headline, moves_table, risk_table,
-            acc_headline, acc_plot, area_plot, training_plot,
-            heatmap_plot, activity_plot,
-            status_board, completeness_plot, stations_plot,
+        # Each group: tabs, function, inputs, outputs. A group is recomputed on
+        # load, every minute, and when one of its inputs changes.
+        groups = [
+            ([live_tab], refresh_live, [area, show], [kpis, map_plot, empty_full_plot]),
+            (
+                [actions_tab], refresh_actions, [area, risk, van_capacity, trips_available],
+                [actions_summary, moves_table, risk_table],
+            ),
+            (
+                [accuracy_tab], refresh_accuracy, [],
+                [acc_headline, acc_plot, area_plot, training_plot],
+            ),
+            ([explorer_tab], station_chart, [picker], [station_plot]),
+            (
+                [demand_tab, monitoring_tab], refresh_all, [],
+                [heatmap_plot, activity_plot, status_board, completeness_plot, stations_plot],
+            ),
+            # The demand tab's resize is wired by the group above.
+            ([], refresh_flows, [], [morning_plot, evening_plot, flow_plot]),
         ]
-        demo.load(refresh_all, outputs=outputs)
-        timer.tick(refresh_all, outputs=outputs)
-        demo.load(station_chart, inputs=picker, outputs=station_plot)
-        picker.change(station_chart, inputs=picker, outputs=station_plot)
-        flow_outputs = [morning_plot, evening_plot, flow_plot]
-        demo.load(refresh_flows, outputs=flow_outputs)
-        timer.tick(refresh_flows, outputs=flow_outputs)
+        for tabs, function, inputs, outputs in groups:
+            demo.load(function, inputs=inputs, outputs=outputs)
+            timer.tick(function, inputs=inputs, outputs=outputs, show_progress="hidden")
+            for tab in tabs:
+                # A plot redrawn in a hidden tab gets the wrong width.
+                tab.select(None, js=RESIZE_PLOTS)
+            for control in inputs:
+                # Sliders refresh when released, not at every step.
+                event = control.release if isinstance(control, gr.Slider) else control.change
+                event(function, inputs=inputs, outputs=outputs, show_progress="minimal")
+        area.change(station_choices, inputs=[area, picker], outputs=picker)
     return demo
 
 
