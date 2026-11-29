@@ -99,8 +99,8 @@ filter above the tabs applies to the first four:
 | Next-Hour Actions | problem and first action; suggested van trips; stations at risk with an action each. Controls: risk, van capacity, trips available | dispatcher |
 | Forecast Accuracy | error versus the baseline (rolling 24 h); predicted versus actual bikes; error per hour and by area; training runs; forecast used per station. Controls: period or custom dates | data team |
 | Station Explorer | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
-| Demand Patterns | fill level by area and hour; activity in dry vs rainy hours | planning |
-| Monitoring | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog); share of expected snapshots collected per day; stations reporting per snapshot | operations |
+| Demand Patterns | fill level by area and hour; activity in dry vs rainy hours; weekday morning and evening flow maps; net flow by area and hour | planning |
+| Monitoring | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); share of expected snapshots collected per day; stations reporting per snapshot | operations |
 
 Suggested moves follow these rules, all on the corrected forecast and within
 2 km:
@@ -124,6 +124,15 @@ change between two snapshots, so it is a lower bound. Changes of 8 bikes or
 more (`queries.VAN_JUMP`, taken to be vans) and changes across collection gaps
 are left out. The Monitoring tab's database size tile compares the real size
 with Neon's limit and checks that old rows are being deleted.
+
+## Hosting
+
+The dashboard runs as a free Render web service with a read-only database
+role ([deploy-render.md](deploy-render.md)). On the free plan it sleeps after
+15 minutes without visitors and takes up to a minute to wake. Collection is
+not affected: the pipeline runs on GitHub Actions, so data keeps arriving
+while the dashboard sleeps, and a local `python -m mobi.app` against the same
+database shows the same live data.
 
 ## Simulation
 

@@ -6,6 +6,10 @@
 Next-hour bike availability forecasts and rebalancing suggestions for
 [Mobi by Rogers](https://www.mobibikes.ca/), Vancouver's bike-share system.
 
+**Live dashboard:** https://mobi-dashboard-egfw.onrender.com (free hosting: it
+sleeps after 15 minutes without visitors, so the first load can take up to a
+minute. Data collection keeps running in the meantime.)
+
 Bike-share stations drift out of balance during the day: commuters empty the
 residential stations in the morning and fill Downtown, then reverse it in the
 evening. The dashboard is for Mobi's **dispatchers**: their vans can only fix a
@@ -153,6 +157,9 @@ level with the baseline, which it does not yet beat: most stations do not change
 within an hour. The Forecast Accuracy tab shows the live scores of the forecasts
 themselves.
 
+[docs/business-analysis.md](docs/business-analysis.md) turns a week of live data
+into findings and recommendations for Mobi's operations.
+
 ## Repository structure
 
 ```
@@ -170,7 +177,7 @@ themselves.
 │   └── app.py             Gradio dashboard (entry point)
 ├── simulation/            offline network: generator, replay, station list
 ├── tests/                 pytest suite on temporary SQLite databases
-├── docs/                  architecture, deployment, tech stack, report
+├── docs/                  business analysis, architecture, deployment, report
 ├── .github/workflows/     the scheduled pipeline job (GitHub Actions)
 ├── pyproject.toml         project metadata and dependency groups
 ├── uv.lock                exact versions of every dependency
@@ -184,7 +191,7 @@ themselves.
 | `src/mobi/` | All production code. The pipeline (`pipeline.py`) writes to the database; the dashboard (`app.py`) only reads from it. Both run from the same modules, so the forecasts shown are the ones the pipeline logged. |
 | `simulation/` | `stations.csv` holds the real station locations and capacities. `generate.py` writes three weeks of synthetic bike counts and weather into `simulation/data/` (git-ignored), and `replay.py` runs the forecast loop over them as if live. Used to develop without credentials and to reproduce the results. |
 | `tests/` | Unit and integration tests for collection, features, forecasting, actions, accuracy and flows. `conftest.py` builds a small synthetic network, so the tests need no network access. |
-| `docs/` | `architecture.md` and `architecture.png` (how data moves), `deploy-render.md` (hosting the dashboard), `run-with-simulation.md` (tour of the dashboard on simulated data), `tech-stack.md` (libraries and why), `report.docx` (project report). |
+| `docs/` | `business-analysis.md` (what the data says about the rebalancing problem, recommendations and KPIs), `architecture.md` and `architecture.png` (how data moves), `deploy-render.md` (hosting the dashboard), `run-with-simulation.md` (tour of the dashboard on simulated data), `tech-stack.md` (libraries and why), `report.docx` (project report). |
 | `.github/workflows/` | `pipeline.yml` runs `python -m mobi.pipeline` every 10 minutes against the database in the `DATABASE_URL` secret. |
 
 ## Development

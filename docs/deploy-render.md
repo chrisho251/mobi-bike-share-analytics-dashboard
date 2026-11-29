@@ -57,7 +57,8 @@ instance type Free, and environment variables `PYTHON_VERSION=3.12` and
 
 ## 3. Check it
 
-Open the `https://mobi-dashboard-xxxx.onrender.com` URL Render shows. The
+Open the `https://mobi-dashboard-xxxx.onrender.com` URL Render shows (this
+project's is https://mobi-dashboard-egfw.onrender.com). The
 Live Overview map should load with the latest snapshot, and there must be no
 **SIMULATION MODE** banner. Open every tab once.
 

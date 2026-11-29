@@ -11,7 +11,7 @@ Every component runs on a free tier.
 | Machine learning | scikit-learn `HistGradientBoostingRegressor` | Fast on hundreds of thousands of rows, handles missing lags natively, absolute-error loss. |
 | Scheduling | GitHub Actions + cron-job.org | Actions runs the pipeline on a clean runner; cron-job.org triggers it reliably every 10 minutes. |
 | Dashboard | Gradio 6, Plotly | Python-only web UI with timers and tabs; interactive charts and an OpenStreetMap station map. |
-| Hosting | Render (web service) | Public URL for the dashboard. |
+| Hosting | Render (free web service) | Public URL for the dashboard; installs the lean `requirements-dashboard.txt` (no scikit-learn). Sleeps after 15 minutes without visitors. |
 | Testing | pytest | Unit and end-to-end tests on throwaway SQLite databases. |
 | Data sources | Mobi GBFS 2.3, Open-Meteo | Public, no key required. Open-Meteo data is CC BY 4.0. |
 
@@ -19,7 +19,8 @@ Every component runs on a free tier.
 
 | Install | Contents | Used by |
 |---|---|---|
-| `uv sync` | pandas, requests, SQLAlchemy, psycopg, python-dotenv | ingestion only |
+| `uv sync` | pandas, requests, SQLAlchemy, psycopg, python-dotenv, plus pytest (dev group) | ingestion only |
 | `uv sync --extra ml` | + scikit-learn | pipeline with forecasting (GitHub Actions) |
 | `uv sync --extra app` | + Gradio, Plotly | dashboard |
 | `uv sync --all-extras` | everything, plus pytest (dev group) | development |
+| `pip install -r requirements-dashboard.txt` | the dashboard set, pinned to `uv.lock` | Render |

@@ -64,7 +64,10 @@ Wrote 789,525 snapshots rows for 261 stations, ... into ...simulation/data/mobi_
 ```
 
 Options: `--days 21` (length of history), `--seed 42` (change for a different
-network). Rerunning replaces the previous simulation.
+network), `--end "2026-11-29 22:50"` (last snapshot, UTC; the default is now).
+The simulation is seeded, so the same `--end` always gives the same history;
+that end time reproduces the results table in the README. Rerunning replaces
+the previous simulation.
 
 ## 5. Replay the forecasts (6 to 9 minutes)
 
@@ -80,7 +83,7 @@ forecasts (lower is better), for example:
 ```
             baseline  model  corrected
 day
-2026-11-04     1.015  0.975      0.989
+2026-11-10     1.227  1.140      1.166
 ...
 21 training runs, 789,525 forecasts written to ...
 ```
@@ -99,9 +102,9 @@ source. Stop the server with `Ctrl+C`.
 | Live Overview | Station map coloured by fill level; empty and full stations over 24 h. |
 | Next-Hour Actions | The problem and first action; van trips and stations at risk. Change the van capacity and the trips available. |
 | Forecast Accuracy | Whether the forecasts improve against the baseline; predicted versus actual bikes. Pick a period or custom dates. |
-| Station Explorer | Pick a station: its bikes over 24 h with the forecasts made an hour earlier. |
-| Demand Patterns | Fill level by area and hour; activity in dry vs rainy hours. |
-| Monitoring | Status board (green / amber / red tiles), data collected per day, stations reporting. |
+| Station Explorer | Pick a station and a period of 1 to 7 days: its bikes with the forecasts made an hour earlier, and which forecast it uses. |
+| Demand Patterns | Fill level by area and hour; activity in dry vs rainy hours; where bikes leave and arrive on weekday mornings and evenings. |
+| Monitoring | Status board (green / amber / red tiles, including database size), data collected per day, stations reporting. |
 
 The simulation stops at the moment it was generated, so "minutes ago" keeps
 growing and the Monitoring tab turns the "Latest data" tile red: expected, not an error.
