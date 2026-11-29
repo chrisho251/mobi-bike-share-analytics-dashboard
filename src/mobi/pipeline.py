@@ -6,7 +6,13 @@ from datetime import timedelta
 from typing import Any
 
 from mobi import config
-from mobi.db import delete_before, init_db, latest_fetch_time, predictions_log, station_status
+from mobi.db import (
+    delete_before,
+    init_db,
+    latest_fetch_time,
+    predictions_log,
+    station_status,
+)
 from mobi.forecast import TRAIN_WINDOW, fill_actuals, predict_next_hour
 from mobi.ingest import ingest_stations, ingest_status, ingest_weather
 

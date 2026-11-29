@@ -4,10 +4,9 @@ from datetime import timedelta
 
 import pandas as pd
 import pytest
+from conftest import START
 
 from mobi import accuracy, db, forecast, queries
-
-from conftest import START
 
 
 def error_rows(hours: int, model_error) -> pd.DataFrame:

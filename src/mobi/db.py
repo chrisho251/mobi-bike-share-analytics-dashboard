@@ -1,10 +1,9 @@
 """Database schema and helpers shared by the pipeline and the dashboard."""
 from collections.abc import Sequence
-from typing import Any
-from sqlalchemy.engine import Engine
-from mobi.config import get_db_url
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+
 from sqlalchemy import (
     Boolean,
     Column,
@@ -23,6 +22,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine
+
+from mobi.config import get_db_url
 
 # All timestamps are stored in UTC as naive datetimes (no tzinfo).
 metadata = MetaData()

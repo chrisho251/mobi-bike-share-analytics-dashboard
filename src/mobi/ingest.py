@@ -4,6 +4,11 @@ import math
 import time
 from datetime import datetime, timezone
 from typing import Any
+
+import requests
+from sqlalchemy import Table
+
+from mobi import config
 from mobi.db import (
     latest_fetch_time,
     station_status,
@@ -11,11 +16,6 @@ from mobi.db import (
     upsert,
     weather_hourly,
 )
-import requests
-from sqlalchemy import Table
-
-from mobi import config
-from mobi.db import station_status, stations, upsert, weather_hourly
 
 EARTH_RADIUS_KM = 6371.0
 

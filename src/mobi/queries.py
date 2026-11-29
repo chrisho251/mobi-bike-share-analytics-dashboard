@@ -14,7 +14,14 @@ import pandas as pd
 from sqlalchemy import case, func, select
 
 from mobi import features, forecast
-from mobi.db import get_engine, model_runs, predictions_log, station_status, stations, weather_hourly
+from mobi.db import (
+    get_engine,
+    model_runs,
+    predictions_log,
+    station_status,
+    stations,
+    weather_hourly,
+)
 
 LOCAL_TZ = features.LOCAL_TZ
 
@@ -32,7 +39,7 @@ def ttl_cache(seconds: int):
 
     def decorator(function):
         @lru_cache(maxsize=16)
-        def cached(bucket, *args):
+        def cached(_bucket, *args):
             return function(*args)
 
         @wraps(function)
