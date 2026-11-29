@@ -121,7 +121,8 @@ The Demand Patterns tab also shows bike flows on weekdays over the last 7 days:
 a morning map, an evening map and net flow by area and hour. A flow is the
 change between two snapshots, so it is a lower bound. Changes of 8 bikes or
 more (`queries.VAN_JUMP`, taken to be vans) and changes across collection gaps
-are left out.
+are left out. The Monitoring tab's database size tile compares the real size
+with Neon's limit and checks that old rows are being deleted.
 
 ## Simulation
 

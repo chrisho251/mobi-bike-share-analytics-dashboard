@@ -8,6 +8,7 @@ are cached longer than live monitoring ones.
 import time
 from datetime import timedelta
 from functools import lru_cache, wraps
+from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import case, func, select
@@ -346,6 +347,32 @@ def weekday_flows(days: int = 7) -> pd.DataFrame:
     net["net"] = net["net"] / net["local_hour"].map(weekdays)
     places = features.load_stations()[["station_id", "name", "area", "lat", "lon"]]
     return net.merge(places, on="station_id")
+
+
+@ttl_cache(300)
+def database_size() -> pd.DataFrame:
+    """Measures the database and how far back its history reaches.
+
+    Returns:
+        One row with bytes, snapshot_days and forecast_days (age of the oldest
+        row in days, measured from the newest snapshot; NaN without rows).
+    """
+    engine = get_engine()
+    latest = latest_snapshot_time()
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            size = conn.execute(select(func.pg_database_size(func.current_database()))).scalar()
+        else:
+            size = Path(engine.url.database).stat().st_size
+        oldest = [
+            conn.execute(select(func.min(column))).scalar()
+            for column in (station_status.c.snapshot_time, predictions_log.c.target_time)
+        ]
+    ages = [
+        float("nan") if latest is None or value is None else (latest - value) / timedelta(days=1)
+        for value in oldest
+    ]
+    return pd.DataFrame([{"bytes": size, "snapshot_days": ages[0], "forecast_days": ages[1]}])
 
 
 @ttl_cache(300)

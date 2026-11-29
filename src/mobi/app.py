@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 
 from mobi import actions, config, features, queries
 from mobi.ingest import utcnow
+from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
 
 REFRESH_SECONDS = 60
 MAX_TRIPS_SHOWN = 25
@@ -529,12 +530,44 @@ def _card(title: str, value: str, detail: str, state: str) -> str:
     )
 
 
+# Neon's free plan stops all writes, deletes included, at 1 GB per project
+# (neon.com/docs/introduction/plans, November 2026), so the tile warns early.
+STORAGE_LIMIT_GB = 1.0
+
+
+def storage_card(size: pd.Series) -> str:
+    """Builds the database size tile.
+
+    Args:
+        size: The row of queries.database_size().
+
+    Returns:
+        An HTML tile. On Postgres it warns when the limit is near or when rows
+        outlive their retention by more than a day, meaning pruning stopped.
+    """
+    megabytes = size["bytes"] / 1e6
+    if queries.get_engine().dialect.name != "postgresql":
+        return _card("Database size", f"{megabytes:,.0f} MB", "Local SQLite file, no limit and no pruning", "ok")
+    percent = megabytes / (STORAGE_LIMIT_GB * 1000) * 100
+    kept = (
+        ("snapshots", size["snapshot_days"], STATUS_RETENTION.days),
+        ("forecasts", size["forecast_days"], PREDICTION_RETENTION.days),
+    )
+    detail = f"{percent:.0f}% of Neon's {STORAGE_LIMIT_GB:g} GB free limit; oldest " + ", ".join(
+        f"{name} {0 if pd.isna(age) else age:.0f} d (kept {limit} d)" for name, age, limit in kept
+    )
+    state = _state(percent, 70, 90, higher_is_better=False)
+    if state == "ok" and any(age > limit + 1 for _, age, limit in kept):
+        state = "warn"
+    return _card("Database size", f"{megabytes:,.0f} MB", detail, state)
+
+
 def monitoring_cards() -> str:
     """Builds the status board: one tile per pipeline output.
 
     Returns:
-        HTML with six tiles (data freshness, completeness, stations, weather,
-        model, scoring backlog).
+        HTML with seven tiles (data freshness, completeness, stations, weather,
+        model, scoring backlog, database size).
     """
     status = queries.pipeline_status().iloc[0]
     if pd.isna(status["last_snapshot"]):
@@ -586,6 +619,7 @@ def monitoring_cards() -> str:
         _card("Forecasts awaiting a score", f"{overdue}",
               "Due more than 15 min ago, no actual yet", _state(overdue, 0, 261, higher_is_better=False))
     )
+    cards.append(storage_card(queries.database_size().iloc[0]))
     return CARD_CSS + '<div class="mon-grid">' + "".join(cards) + "</div>"
 
 

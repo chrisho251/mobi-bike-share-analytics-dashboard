@@ -1,10 +1,11 @@
-"""Tests for the bike-flow statistics."""
+"""Tests for the bike-flow statistics and the database size tile."""
 
 from datetime import datetime, timedelta
 
 import pandas as pd
 import pytest
-from conftest import station_rows
+from conftest import START, station_rows
+from sqlalchemy.dialects import postgresql
 
 from mobi import db, queries
 
@@ -54,6 +55,16 @@ def test_van_moves_gaps_and_weekends_are_left_out(sqlite_db):
     assert _flows() == {10: -1}
 
 
+def test_database_size_and_age_of_the_oldest_rows(sqlite_db):
+    _insert({START: 5, START + timedelta(days=2): 5})
+
+    size = queries.database_size.__wrapped__().iloc[0]
+
+    assert size["bytes"] > 0
+    assert size["snapshot_days"] == 2
+    assert pd.isna(size["forecast_days"])
+
+
 # The dashboard itself needs the app extra, which a plain test run lacks.
 
 
@@ -70,3 +81,22 @@ def test_flow_maps_share_one_scale():
 
     assert (morning.cmin, morning.cmax) == (evening.cmin, evening.cmax)
     assert (morning.color[0], evening.color[0]) == (-2.0, 6.0)
+
+
+@pytest.mark.parametrize(
+    "megabytes, snapshot_days, word",
+    [(300, 10, "OK"), (300, 33, "Check"), (800, 10, "Check"), (950, 10, "Problem")],
+)
+def test_storage_tile_warns_near_the_limit_or_when_pruning_stops(
+    monkeypatch, megabytes, snapshot_days, word
+):
+    pytest.importorskip("gradio")
+    from mobi import app
+
+    engine = type("Engine", (), {"dialect": postgresql.dialect()})
+    monkeypatch.setattr(queries, "get_engine", lambda: engine)
+    size = pd.Series(
+        {"bytes": megabytes * 1e6, "snapshot_days": snapshot_days, "forecast_days": float("nan")}
+    )
+
+    assert f" {word}<" in app.storage_card(size)
