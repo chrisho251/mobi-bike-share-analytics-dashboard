@@ -104,3 +104,33 @@ def test_no_forecast_means_no_moves_or_trips():
 
     assert actions.plan_moves(frame).empty
     assert actions.plan_trips(actions.plan_moves(frame)).empty
+
+
+def test_van_capacity_can_be_chosen_per_call():
+    moves = pd.DataFrame(
+        {"from_station": ["A"], "to_station": ["X"], "bikes": [9], "distance_km": [0.5],
+         "to_area": ["Downtown"], "reason": ["Empty soon"]}
+    )
+
+    assert actions.plan_trips(moves, 4)["bikes"].tolist() == [4, 4, 1]
+
+
+def test_every_risk_gets_an_action():
+    # S0 is short and S1 can help; S2 is short with nobody near.
+    frame = _overview([1.0, 18.0, 1.0], [49.280, 49.281, 49.400])
+
+    risks = actions.suggest_actions(actions.at_risk_stations(frame), actions.plan_moves(frame))
+    text = risks.set_index("station")["action"]
+
+    assert text["S0"].startswith("Bring 5 from S1")
+    assert text["S2"] == "No spare bikes within 2 km"
+
+
+def test_filters_keep_moves_that_touch_the_area_and_risk():
+    frame = _overview([1.0, 14.0, 10.0], [49.280, 49.281, 49.282])
+    frame["area"] = ["West End", "Downtown", "Kitsilano"]
+    moves = actions.plan_moves(frame)
+
+    assert len(actions.filter_moves(moves, frame, "West End")) == len(moves) > 0
+    assert actions.filter_moves(moves, frame, "Kitsilano").empty
+    assert actions.filter_moves(moves, frame, risk=actions.FULL_SOON).empty

@@ -8,8 +8,8 @@ Next-hour bike availability forecasts and rebalancing suggestions for
 
 Bike-share stations drift out of balance during the day: commuters empty the
 residential stations in the morning and fill Downtown, then reverse it in the
-evening. A dispatcher with a van can only fix a few stations an hour, so they
-need to know which ones will run empty or full next. This project collects
+evening. The dashboard is for Mobi's **dispatchers**: their vans can only fix a
+few stations an hour, so they need to know which ones will run empty or full next. This project collects
 the state of all 261 stations every 10 minutes, forecasts each station's bike
 count one hour ahead, checks every forecast against what happened, and turns
 the result into a list of bike moves.
@@ -33,19 +33,23 @@ the result into a list of bike moves.
   first. Stations forecast over 90 % full are emptied into nearby stations
   with room, so riders can return bikes. Moves from the same station are
   grouped into trips of up to 20 bikes.
+- **Shows where bikes go.** Morning and evening maps of the stations that lose
+  and gain bikes on weekdays, on the Demand Patterns tab.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 
 ## Dashboard
 
-Six tabs, refreshed every minute:
+Six tabs, refreshed every minute. An area filter applies to the first four;
+each tab adds its own controls (station state, risk, van capacity and number of
+trips, date range, station and forecast).
 
 | Tab | For | Shows |
 |---|---|---|
 | Live Overview | dispatcher | station map coloured by fill level; empty and full stations over 24 h |
-| Next-Hour Actions | dispatcher | suggested van trips; stations at risk in the next hour, most urgent first |
-| Forecast Accuracy | data team | error of the three forecasts per hour and per area; held-out error of each training run |
-| Station Explorer | both | one station's bikes over 24 h with the forecasts made an hour earlier |
+| Next-Hour Actions | dispatcher | the problem and the first action in words; suggested van trips; stations at risk, each with a suggested action |
+| Forecast Accuracy | data team | error versus the baseline over time; predicted versus actual bikes; error per hour and per area for any dates; every training run; which forecast each station uses now |
+| Station Explorer | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
 | Demand Patterns | planning | fill level by area and hour of day; activity in dry and rainy hours |
 | Monitoring | operations | status tiles (data age, completeness, stations, weather, model, scoring); data collected per day; stations reporting |
 
@@ -57,9 +61,22 @@ cd mobi-bike-share-analytics-dashboard
 uv sync --all-extras
 
 uv run python simulation/generate.py   # synthetic history, ~20 s
-uv run python simulation/replay.py     # forecasts and scores, ~6 min
+uv run python simulation/replay.py     # forecasts and scores, 6 to 9 min
 uv run python -m mobi.app              # http://localhost:7860
 ```
+
+Required libraries (Python 3.12; exact versions are pinned in `uv.lock` and
+`requirements.txt`, and installed by the commands above):
+
+| Library | Used for |
+|---|---|
+| pandas, numpy | data handling |
+| SQLAlchemy, psycopg | Postgres and SQLite access |
+| requests | reading the feeds |
+| python-dotenv | reading `.env.local` |
+| scikit-learn | the forecasting model |
+| gradio, plotly | the dashboard |
+| pytest | tests (development only) |
 
 This runs everything on simulated data. [INSTALL.md](INSTALL.md) covers pip
 installation, live data and troubleshooting.
@@ -112,20 +129,28 @@ model was tested first and rejected, because it raised the error from 0.66 to
 Mean absolute error in bikes, 60 minutes ahead; lower is better.
 
 **Simulated network**, 21 days replayed as if live, with the model retrained
-daily. The gain over the baseline grows as history accumulates:
+daily (`simulation/replay.py`, run of 28 November 2026):
 
 | Week | Baseline | Model | Corrected | Corrected vs baseline |
 |---|---|---|---|---|
-| 1 | 1.120 | 1.082 | 1.081 | -3.5 % |
-| 2 | 1.142 | 1.051 | 1.063 | -6.9 % |
-| 3 | 1.149 | 1.041 | 1.050 | -8.6 % |
+| 1 | 1.069 | 1.020 | 1.024 | -4.3 % |
+| 2 | 1.108 | 1.007 | 1.015 | -8.4 % |
+| 3 | 1.090 | 0.992 | 0.998 | -8.4 % |
 
-**Live network**, first two days of collection: 58 % of hourly changes are
-zero and the baseline error is 0.42 bikes, so there is little to gain yet.
-Early models were worse than the baseline (0.54); the correction kept the
-logged forecast within about 1 % of it (0.43). Current models are level with
-the baseline. The Forecast Accuracy tab shows the live numbers as data
-accumulates.
+**Live network**, 22 to 28 November 2026: model error on held-out data versus the
+baseline, over 483 training runs, from the pipeline logs.
+
+| Period | Runs | Model vs baseline |
+|---|---|---|
+| First model (squared error), to 23 Nov 21:45 | 170 | 23 % worse |
+| Redesigned model, first two days (to 25 Nov 14:30) | 244 | 0.8 % worse |
+| Redesigned model, retrained hourly (from 25 Nov 14:30) | 69 | 0.1 % worse |
+
+The large step is a change of method made by the team after the logged scores
+showed the first model failing, not the model learning. Since then the model is
+level with the baseline, which it does not yet beat: most stations do not change
+within an hour. The Forecast Accuracy tab shows the live scores of the forecasts
+themselves.
 
 ## Project structure
 
@@ -138,6 +163,7 @@ src/mobi/
   forecast.py    training, forecasting, correction, scoring
   pipeline.py    one collection, forecasting and pruning cycle (entry point)
   actions.py     rebalancing rules
+  accuracy.py    summaries of scored forecasts (dashboard)
   queries.py     read-only, cached dashboard queries
   app.py         Gradio dashboard (entry point)
 simulation/      synthetic network generator and forecast replay
