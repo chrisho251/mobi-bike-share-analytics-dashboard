@@ -8,8 +8,8 @@ Next-hour bike availability forecasts and rebalancing suggestions for
 
 Bike-share stations drift out of balance during the day: commuters empty the
 residential stations in the morning and fill Downtown, then reverse it in the
-evening. A dispatcher with a van can only fix a few stations an hour, so they
-need to know which ones will run empty or full next. This project collects
+evening. The dashboard is for Mobi's **dispatchers**: their vans can only fix a
+few stations an hour, so they need to know which ones will run empty or full next. This project collects
 the state of all 261 stations every 10 minutes, forecasts each station's bike
 count one hour ahead, checks every forecast against what happened, and turns
 the result into a list of bike moves.

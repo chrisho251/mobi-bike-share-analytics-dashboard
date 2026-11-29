@@ -27,6 +27,19 @@ REFRESH_SECONDS = 60
 MAX_TRIPS_SHOWN = 25
 IS_SIMULATION = config.is_simulation()
 
+AUDIENCE = """**Who it is for:** the dispatchers who send Mobi's vans around Vancouver.
+
+**The problem:** riders cannot rent from an empty station or return a bike to a full one,
+and a van can only fix a few stations an hour.
+
+Refreshes every minute; new data arrives every 10 minutes."""
+DECISIONS = """**What it helps them decide, every hour:**
+
+1. Which stations will run empty or full next? *Live Overview, Next-Hour Actions*
+2. Which van trips come first, with how many bikes? *Next-Hour Actions*
+3. Can the forecast be trusted, or is "no change" safer? *Forecast Accuracy, Station Explorer*
+4. Planners: which areas and hours need a van as routine? *Demand Patterns*"""
+
 # Forecast colours are fixed per series: the baseline is a neutral reference.
 SERIES_COLORS = {"baseline": "#8a8984", "model": "#2a78d6", "corrected": "#eb6834"}
 WEATHER_COLORS = {"Dry": "#eda100", "Rain": "#2a78d6"}
@@ -714,11 +727,10 @@ def build_app() -> gr.Blocks:
     """
     names = sorted(features.load_stations()["name"].tolist())
     with gr.Blocks(title="Mobi Rebalancing Dashboard") as demo:
-        gr.Markdown(
-            "# Mobi bike-share rebalancing dashboard\n"
-            "Where will bikes run out in the next hour, what should be moved, and "
-            "can the forecasts be trusted? Refreshes every minute."
-        )
+        gr.Markdown("# Mobi bike-share rebalancing dashboard")
+        with gr.Row():
+            gr.Markdown(AUDIENCE)
+            gr.Markdown(DECISIONS)
         if IS_SIMULATION:
             gr.Markdown("**SIMULATION MODE:** showing synthetic data from `simulation/`, not the live network.")
         timer = gr.Timer(REFRESH_SECONDS)
