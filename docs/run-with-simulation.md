@@ -66,7 +66,7 @@ Wrote 789,525 snapshots rows for 261 stations, ... into ...simulation/data/mobi_
 Options: `--days 21` (length of history), `--seed 42` (change for a different
 network). Rerunning replaces the previous simulation.
 
-## 5. Replay the forecasts (~6 minutes)
+## 5. Replay the forecasts (6 to 9 minutes)
 
 ```bash
 uv run python simulation/replay.py
@@ -97,8 +97,8 @@ source. Stop the server with `Ctrl+C`.
 | Tab | What to look at |
 |---|---|
 | Live Overview | Station map coloured by fill level; empty and full stations over 24 h. |
-| Next-Hour Actions | Suggested bike moves and the stations at risk in the next hour. |
-| Forecast Accuracy | Error of baseline, model and corrected forecasts per hour and per area; held-out error of each training run. |
+| Next-Hour Actions | The problem and first action; van trips and stations at risk. Change the van capacity and the trips available. |
+| Forecast Accuracy | Whether the forecasts improve against the baseline; predicted versus actual bikes. Pick a period or custom dates. |
 | Station Explorer | Pick a station: its bikes over 24 h with the forecasts made an hour earlier. |
 | Demand Patterns | Fill level by area and hour; activity in dry vs rainy hours. |
 | Monitoring | Status board (green / amber / red tiles), data collected per day, stations reporting. |

@@ -8,11 +8,12 @@ are cached longer than live monitoring ones.
 import time
 from datetime import timedelta
 from functools import lru_cache, wraps
+from pathlib import Path
 
 import pandas as pd
 from sqlalchemy import case, func, select
 
-from mobi import features
+from mobi import features, forecast
 from mobi.db import get_engine, model_runs, predictions_log, station_status, stations, weather_hourly
 
 LOCAL_TZ = features.LOCAL_TZ
@@ -107,11 +108,12 @@ def overview() -> pd.DataFrame:
 
 
 @ttl_cache(60)
-def network_timeline(hours: int = 24) -> pd.DataFrame:
+def network_timeline(hours: int = 24, area: str | None = None) -> pd.DataFrame:
     """Counts empty and full stations at every snapshot.
 
     Args:
         hours: Length of the window, ending at the newest snapshot.
+        area: Count only the stations of this area. None counts all.
 
     Returns:
         Columns time (Vancouver), empty, full and bikes.
@@ -120,6 +122,9 @@ def network_timeline(hours: int = 24) -> pd.DataFrame:
     if since is None:
         return pd.DataFrame()
     c = station_status.c
+    in_area = []
+    if area is not None:
+        in_area.append(c.station_id.in_(select(stations.c.station_id).where(stations.c.area == area)))
     frame = features.read_query(
         select(
             c.snapshot_time.label("time"),
@@ -127,7 +132,7 @@ def network_timeline(hours: int = 24) -> pd.DataFrame:
             func.sum(case((c.num_docks == 0, 1), else_=0)).label("full"),
             func.sum(c.num_bikes).label("bikes"),
         )
-        .where(c.snapshot_time >= since)
+        .where(c.snapshot_time >= since, *in_area)
         .group_by(c.snapshot_time)
         .order_by(c.snapshot_time)
     )
@@ -135,62 +140,83 @@ def network_timeline(hours: int = 24) -> pd.DataFrame:
     return frame
 
 
-def _scored_forecasts(hours: int) -> pd.DataFrame:
-    """Reads forecasts with a known outcome whose target time is recent."""
-    since = _since(hours)
+@ttl_cache(300)
+def forecast_errors(days: int = 14) -> pd.DataFrame:
+    """Sums the errors of scored forecasts per target time and area.
+
+    The database does the summing, so the dashboard holds a few thousand rows
+    instead of every single forecast.
+
+    Args:
+        days: How far back to look, by forecast target time. Forecasts are kept
+            for 14 days.
+
+    Returns:
+        Columns time (Vancouver), area, n (forecasts), baseline, model,
+        corrected (summed absolute errors), actual, pred_baseline and
+        pred_corrected (summed bikes). Empty before any scoring.
+    """
+    since = _since(24 * days)
     if since is None:
         return pd.DataFrame()
     p = predictions_log.c
     frame = features.read_query(
-        select(p.station_id, p.target_time, p.actual, p.pred_baseline, p.pred_model, p.pred_corrected)
+        select(
+            p.target_time.label("time"),
+            stations.c.area,
+            func.count().label("n"),
+            func.sum(func.abs(p.actual - p.pred_baseline)).label("baseline"),
+            func.sum(func.abs(p.actual - p.pred_model)).label("model"),
+            func.sum(func.abs(p.actual - p.pred_corrected)).label("corrected"),
+            func.sum(p.actual).label("actual"),
+            func.sum(p.pred_baseline).label("pred_baseline"),
+            func.sum(p.pred_corrected).label("pred_corrected"),
+        )
+        .join(stations, stations.c.station_id == p.station_id)
         .where(p.actual.is_not(None), p.target_time >= since)
+        .group_by(p.target_time, stations.c.area)
+        .order_by(p.target_time)
     )
-    for name in ("baseline", "model", "corrected"):
-        frame[name] = (frame["actual"] - frame[f"pred_{name}"]).abs()
+    if not frame.empty:
+        frame["time"] = to_local(frame["time"])
     return frame
 
 
 @ttl_cache(300)
-def accuracy(hours: int = 24 * 7) -> pd.DataFrame:
-    """Returns the mean absolute error of each forecast type, per hour.
+def station_trust() -> pd.DataFrame:
+    """Returns which forecast the correction uses at each station now.
 
-    Args:
-        hours: How far back to look, by forecast target time.
+    Applies the pipeline's own rule (forecast.trusted_stations) to the scored
+    forecasts of the last forecast.SELECTION_WINDOW.
 
     Returns:
-        Columns hour (Vancouver), baseline, model, corrected (mean absolute
-        error in bikes) and n (forecasts scored). Empty before any scoring.
+        Columns station_id, name, area, n, baseline and model (mean absolute
+        error) and trusted (True where the model is used). Empty before any
+        scoring.
     """
-    scored = _scored_forecasts(hours)
-    if scored.empty:
+    since = _since(forecast.SELECTION_WINDOW.total_seconds() / 3600)
+    if since is None:
         return pd.DataFrame()
-    scored["hour"] = pd.to_datetime(scored["target_time"]).dt.floor("h")
-    grouped = scored.groupby("hour")
-    hourly = grouped[["baseline", "model", "corrected"]].mean().join(grouped.size().rename("n"))
-    hourly = hourly.reset_index()
-    hourly["hour"] = to_local(hourly["hour"])
-    return hourly
+    p = predictions_log.c
+    frame = features.read_query(
+        select(
+            p.station_id,
+            stations.c.name,
+            stations.c.area,
+            func.count().label("n"),
+            func.avg(func.abs(p.actual - p.pred_baseline)).label("baseline"),
+            func.avg(func.abs(p.actual - p.pred_model)).label("model"),
+        )
+        .join(stations, stations.c.station_id == p.station_id)
+        .where(p.actual.is_not(None), p.target_time > since)
+        .group_by(p.station_id, stations.c.name, stations.c.area)
+    )
+    frame["trusted"] = (frame["n"] >= forecast.SELECTION_MIN_FORECASTS) & (frame["model"] < frame["baseline"])
+    return frame
 
 
 @ttl_cache(300)
-def accuracy_by_area(hours: int = 24) -> pd.DataFrame:
-    """Returns the mean absolute error of each forecast type, per area.
-
-    Args:
-        hours: How far back to look, by forecast target time.
-
-    Returns:
-        Columns area, baseline, model, corrected. Empty before any scoring.
-    """
-    scored = _scored_forecasts(hours)
-    if scored.empty:
-        return pd.DataFrame()
-    scored = scored.merge(features.load_stations()[["station_id", "area"]], on="station_id")
-    return scored.groupby("area")[["baseline", "model", "corrected"]].mean().reset_index()
-
-
-@ttl_cache(300)
-def model_history(limit: int = 200) -> pd.DataFrame:
+def model_history(limit: int = 2000) -> pd.DataFrame:
     """Returns the most recent training runs, oldest first.
 
     Args:
@@ -267,6 +293,111 @@ def activity_by_hour(days: int = 7) -> pd.DataFrame:
         .rename("activity")
         .reset_index()
     )
+
+
+# A change this large between two snapshots is taken to be a rebalancing van.
+VAN_JUMP = 8
+# Snapshots further apart than this have a gap between them, so the change
+# cannot be placed in an hour.
+MAX_STEP = timedelta(minutes=15)
+
+
+def rider_flows(changes: pd.DataFrame) -> pd.DataFrame:
+    """Keeps the changes in bikes that riders, not vans or gaps, explain.
+
+    Args:
+        changes: station_id, snapshot_time, previous_time (naive UTC) and
+            change (bikes gained since the previous snapshot).
+
+    Returns:
+        The remaining rows with local_hour and weekend (Vancouver). A change
+        is dated by the start of its step.
+    """
+    changes = features._to_ns(changes.copy(), ["snapshot_time", "previous_time"])
+    step = changes["snapshot_time"] - changes["previous_time"]
+    kept = changes[(step <= MAX_STEP) & (changes["change"].abs() < VAN_JUMP)].copy()
+    local = to_local(kept["previous_time"])
+    kept["local_hour"] = local.dt.hour
+    kept["weekend"] = local.dt.day_of_week >= 5
+    return kept
+
+
+@ttl_cache(600)
+def weekday_flows(days: int = 7) -> pd.DataFrame:
+    """Returns each station's average net bike flow by weekday hour.
+
+    Flow is bikes returned minus bikes taken. It is a lower bound on traffic:
+    a pickup and a return within the same 10 minutes cancel out. Unchanged
+    steps add nothing to a sum, so they are left out in the database.
+
+    Args:
+        days: How many days of history to average.
+
+    Returns:
+        Columns station_id, name, area, lat, lon, local_hour and net (bikes
+        gained per observed weekday in that hour). Hours without any change
+        have no row. Empty without weekday data.
+    """
+    since = _since(24 * days)
+    if since is None:
+        return pd.DataFrame()
+    c = station_status.c
+    window = {"partition_by": c.station_id, "order_by": c.snapshot_time}
+    steps = (
+        select(
+            c.station_id,
+            c.snapshot_time,
+            func.lag(c.snapshot_time).over(**window).label("previous_time"),
+            (c.num_bikes - func.lag(c.num_bikes).over(**window)).label("change"),
+        )
+        .where(c.snapshot_time >= since)
+        .subquery()
+    )
+    changes = features.read_query(select(steps).where(steps.c.change != 0))
+    if changes.empty:
+        return pd.DataFrame()
+    flows = rider_flows(changes)
+    flows = flows[~flows["weekend"]]
+    if flows.empty:
+        return pd.DataFrame()
+    # Average over the weekdays observed in each hour: the window's first and
+    # last day are partial, so hours can differ by one.
+    observed = features.read_query(
+        select(c.snapshot_time).where(c.snapshot_time >= since).distinct()
+    )
+    local = to_local(observed["snapshot_time"])
+    local = local[local.dt.day_of_week < 5]
+    weekdays = local.dt.date.groupby(local.dt.hour).nunique()
+    net = flows.groupby(["station_id", "local_hour"])["change"].sum().rename("net").reset_index()
+    net["net"] = net["net"] / net["local_hour"].map(weekdays)
+    places = features.load_stations()[["station_id", "name", "area", "lat", "lon"]]
+    return net.merge(places, on="station_id")
+
+
+@ttl_cache(300)
+def database_size() -> pd.DataFrame:
+    """Measures the database and how far back its history reaches.
+
+    Returns:
+        One row with bytes, snapshot_days and forecast_days (age of the oldest
+        row in days, measured from the newest snapshot; NaN without rows).
+    """
+    engine = get_engine()
+    latest = latest_snapshot_time()
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            size = conn.execute(select(func.pg_database_size(func.current_database()))).scalar()
+        else:
+            size = Path(engine.url.database).stat().st_size
+        oldest = [
+            conn.execute(select(func.min(column))).scalar()
+            for column in (station_status.c.snapshot_time, predictions_log.c.target_time)
+        ]
+    ages = [
+        float("nan") if latest is None or value is None else (latest - value) / timedelta(days=1)
+        for value in oldest
+    ]
+    return pd.DataFrame([{"bytes": size, "snapshot_days": ages[0], "forecast_days": ages[1]}])
 
 
 @ttl_cache(300)
@@ -391,7 +522,7 @@ def station_history(station_id: str, hours: int = 24) -> tuple[pd.DataFrame, pd.
 
     Returns:
         A tuple (history, forecasts): history has time and num_bikes;
-        forecasts has time, pred_baseline, pred_corrected and actual. Times are
+        forecasts has time, pred_baseline, pred_model, pred_corrected and actual. Times are
         Vancouver local time.
     """
     since = _since(hours)
@@ -404,7 +535,7 @@ def station_history(station_id: str, hours: int = 24) -> tuple[pd.DataFrame, pd.
         .order_by(s.snapshot_time)
     )
     forecasts = features.read_query(
-        select(p.target_time.label("time"), p.pred_baseline, p.pred_corrected, p.actual)
+        select(p.target_time.label("time"), p.pred_baseline, p.pred_model, p.pred_corrected, p.actual)
         .where(p.station_id == station_id, p.target_time >= since)
         .order_by(p.target_time)
     )
