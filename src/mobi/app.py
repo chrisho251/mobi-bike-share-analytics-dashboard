@@ -337,6 +337,114 @@ def fill_heatmap() -> go.Figure | None:
     return figure
 
 
+FLOW_PERIODS = {"Morning": (7, 10), "Evening": (16, 19)}
+# Diverging: red loses bikes, blue gains them, grey is balanced.
+FLOW_SCALE = [[0, "#e34948"], [0.5, "#c3c2b7"], [1, "#2a78d6"]]
+FLOW_NOTE = (
+    "**Where bikes leave and arrive on weekdays, last 7 days.** Red stations lose bikes, "
+    "blue ones gain them; larger dots move more. Changes come from snapshots 10 minutes "
+    "apart, so a pickup and a return in between cancel out: read the numbers as a lower "
+    f"bound. Jumps of {queries.VAN_JUMP} or more bikes are left out as likely van moves."
+)
+
+
+def flow_by_period(flows: pd.DataFrame, period: str) -> pd.DataFrame:
+    """Sums each station's net flow over one period of the day.
+
+    Args:
+        flows: Output of queries.weekday_flows().
+        period: A key of FLOW_PERIODS.
+
+    Returns:
+        One row per station with a change in the period: name, area, lat, lon
+        and net (bikes gained per weekday).
+    """
+    start, end = FLOW_PERIODS[period]
+    chosen = flows[(flows["local_hour"] >= start) & (flows["local_hour"] < end)]
+    return chosen.groupby(["name", "area", "lat", "lon"], as_index=False)["net"].sum()
+
+
+def flow_map(flows: pd.DataFrame, period: str) -> go.Figure | None:
+    """Maps which stations lose and gain bikes in one period of the day.
+
+    Both periods share one colour and size scale, so they can be compared.
+
+    Args:
+        flows: Output of queries.weekday_flows().
+        period: A key of FLOW_PERIODS.
+
+    Returns:
+        A Plotly map, or None without data.
+    """
+    if flows.empty:
+        return None
+    stations = flow_by_period(flows, period)
+    if stations.empty:
+        return None
+    # The 95th percentile keeps one extreme station from washing out the rest.
+    both = pd.concat([flow_by_period(flows, p)["net"].abs() for p in FLOW_PERIODS])
+    limit = max(float(both.quantile(0.95)), 1.0)
+    strength = stations["net"].abs().clip(upper=limit) / limit
+    start, end = FLOW_PERIODS[period]
+    figure = go.Figure(
+        go.Scattermap(
+            lat=stations["lat"], lon=stations["lon"], mode="markers",
+            marker={
+                "size": 6 + 10 * strength, "color": stations["net"], "colorscale": FLOW_SCALE,
+                "cmin": -limit, "cmax": limit, "opacity": 0.9,
+                "colorbar": {"title": {"text": "Net bikes per weekday", "side": "right"}},
+            },
+            text=stations["name"], customdata=stations[["area", "net"]],
+            hovertemplate="%{text} (%{customdata[0]})<br>%{customdata[1]:+.1f} bikes per weekday, "
+                          f"{start}:00 to {end}:00<extra></extra>",
+        )
+    )
+    figure.update_layout(
+        height=460, margin={"l": 0, "r": 0, "t": 36, "b": 0},
+        map={"style": "open-street-map", "zoom": 10.6,
+             "center": {"lat": config.VANCOUVER_LAT - 0.015, "lon": config.VANCOUVER_LON - 0.025}},
+    )
+    return figure
+
+
+def flow_heatmap(flows: pd.DataFrame) -> go.Figure | None:
+    """Shows the net flow of each area at each weekday hour.
+
+    Args:
+        flows: Output of queries.weekday_flows().
+
+    Returns:
+        A heatmap, or None without data.
+    """
+    if flows.empty:
+        return None
+    pivot = flows.pivot_table(index="area", columns="local_hour", values="net", aggfunc="sum")
+    pivot = pivot.reindex(columns=range(24)).fillna(0)
+    limit = max(float(pivot.abs().to_numpy().max()), 1.0)
+    figure = px.imshow(
+        pivot.round(0).astype(int),
+        # A lighter midpoint than on the map, so the numbers stay readable.
+        color_continuous_scale=[[0, "#e34948"], [0.5, "#f0efec"], [1, "#2a78d6"]],
+        range_color=(-limit, limit),
+        aspect="auto",
+        labels={"x": "Hour of day (Vancouver)", "y": "", "color": "Net bikes"},
+        text_auto="+d",
+    )
+    figure.update_xaxes(dtick=1)
+    figure.update_layout(height=380, margin={"l": 20, "r": 20, "t": 44, "b": 40})
+    return figure
+
+
+def refresh_flows() -> tuple:
+    """Recomputes the flow panels, which change too slowly for refresh_all.
+
+    Returns:
+        The morning map, the evening map and the area heatmap.
+    """
+    flows = queries.weekday_flows()
+    return flow_map(flows, "Morning"), flow_map(flows, "Evening"), flow_heatmap(flows)
+
+
 def activity_chart() -> go.Figure | None:
     """Compares network activity by hour in dry and rainy hours.
 
@@ -610,6 +718,11 @@ def build_app() -> gr.Blocks:
         with gr.Tab("Demand Patterns"):
             heatmap_plot = gr.Plot(label="Average fill level by area and hour, last 7 days")
             activity_plot = gr.Plot(label="Network activity by hour: dry vs rain, last 7 days")
+            gr.Markdown(FLOW_NOTE)
+            with gr.Row():
+                morning_plot = gr.Plot(label="Morning, 7:00 to 10:00")
+                evening_plot = gr.Plot(label="Evening, 16:00 to 19:00")
+            flow_plot = gr.Plot(label="Net bikes gained per area and weekday hour")
 
         with gr.Tab("Monitoring"):
             gr.Markdown(
@@ -631,6 +744,9 @@ def build_app() -> gr.Blocks:
         timer.tick(refresh_all, outputs=outputs)
         demo.load(station_chart, inputs=picker, outputs=station_plot)
         picker.change(station_chart, inputs=picker, outputs=station_plot)
+        flow_outputs = [morning_plot, evening_plot, flow_plot]
+        demo.load(refresh_flows, outputs=flow_outputs)
+        timer.tick(refresh_flows, outputs=flow_outputs)
     return demo
 
 

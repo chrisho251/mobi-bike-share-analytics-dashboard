@@ -269,6 +269,85 @@ def activity_by_hour(days: int = 7) -> pd.DataFrame:
     )
 
 
+# A change this large between two snapshots is taken to be a rebalancing van.
+VAN_JUMP = 8
+# Snapshots further apart than this have a gap between them, so the change
+# cannot be placed in an hour.
+MAX_STEP = timedelta(minutes=15)
+
+
+def rider_flows(changes: pd.DataFrame) -> pd.DataFrame:
+    """Keeps the changes in bikes that riders, not vans or gaps, explain.
+
+    Args:
+        changes: station_id, snapshot_time, previous_time (naive UTC) and
+            change (bikes gained since the previous snapshot).
+
+    Returns:
+        The remaining rows with local_hour and weekend (Vancouver). A change
+        is dated by the start of its step.
+    """
+    changes = features._to_ns(changes.copy(), ["snapshot_time", "previous_time"])
+    step = changes["snapshot_time"] - changes["previous_time"]
+    kept = changes[(step <= MAX_STEP) & (changes["change"].abs() < VAN_JUMP)].copy()
+    local = to_local(kept["previous_time"])
+    kept["local_hour"] = local.dt.hour
+    kept["weekend"] = local.dt.day_of_week >= 5
+    return kept
+
+
+@ttl_cache(600)
+def weekday_flows(days: int = 7) -> pd.DataFrame:
+    """Returns each station's average net bike flow by weekday hour.
+
+    Flow is bikes returned minus bikes taken. It is a lower bound on traffic:
+    a pickup and a return within the same 10 minutes cancel out. Unchanged
+    steps add nothing to a sum, so they are left out in the database.
+
+    Args:
+        days: How many days of history to average.
+
+    Returns:
+        Columns station_id, name, area, lat, lon, local_hour and net (bikes
+        gained per observed weekday in that hour). Hours without any change
+        have no row. Empty without weekday data.
+    """
+    since = _since(24 * days)
+    if since is None:
+        return pd.DataFrame()
+    c = station_status.c
+    window = {"partition_by": c.station_id, "order_by": c.snapshot_time}
+    steps = (
+        select(
+            c.station_id,
+            c.snapshot_time,
+            func.lag(c.snapshot_time).over(**window).label("previous_time"),
+            (c.num_bikes - func.lag(c.num_bikes).over(**window)).label("change"),
+        )
+        .where(c.snapshot_time >= since)
+        .subquery()
+    )
+    changes = features.read_query(select(steps).where(steps.c.change != 0))
+    if changes.empty:
+        return pd.DataFrame()
+    flows = rider_flows(changes)
+    flows = flows[~flows["weekend"]]
+    if flows.empty:
+        return pd.DataFrame()
+    # Average over the weekdays observed in each hour: the window's first and
+    # last day are partial, so hours can differ by one.
+    observed = features.read_query(
+        select(c.snapshot_time).where(c.snapshot_time >= since).distinct()
+    )
+    local = to_local(observed["snapshot_time"])
+    local = local[local.dt.day_of_week < 5]
+    weekdays = local.dt.date.groupby(local.dt.hour).nunique()
+    net = flows.groupby(["station_id", "local_hour"])["change"].sum().rename("net").reset_index()
+    net["net"] = net["net"] / net["local_hour"].map(weekdays)
+    places = features.load_stations()[["station_id", "name", "area", "lat", "lon"]]
+    return net.merge(places, on="station_id")
+
+
 @ttl_cache(300)
 def daily_completeness(days: int = 7) -> pd.DataFrame:
     """Measures how much of each day's expected data was collected.

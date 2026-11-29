@@ -33,6 +33,8 @@ the result into a list of bike moves.
   first. Stations forecast over 90 % full are emptied into nearby stations
   with room, so riders can return bikes. Moves from the same station are
   grouped into trips of up to 20 bikes.
+- **Shows where bikes go.** Morning and evening maps of the stations that lose
+  and gain bikes on weekdays, on the Demand Patterns tab.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 

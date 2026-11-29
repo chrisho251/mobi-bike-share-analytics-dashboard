@@ -117,6 +117,12 @@ Suggested moves follow these rules, all on the corrected forecast and within
 The at-risk table lists the emptiest short stations first, then the fullest
 full stations.
 
+The Demand Patterns tab also shows bike flows on weekdays over the last 7 days:
+a morning map, an evening map and net flow by area and hour. A flow is the
+change between two snapshots, so it is a lower bound. Changes of 8 bikes or
+more (`queries.VAN_JUMP`, taken to be vans) and changes across collection gaps
+are left out.
+
 ## Simulation
 
 `simulation/` generates weeks of synthetic history (real station locations,
