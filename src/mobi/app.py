@@ -115,6 +115,21 @@ def _style(figure: go.Figure, height: int = 380) -> go.Figure:
     return figure
 
 
+def _two_decimals(table: pd.DataFrame, columns: list[str]):
+    """Shows the given columns with two decimals; the values stay numeric for sorting.
+
+    Args:
+        table: The table to display.
+        columns: Names of the columns to format.
+
+    Returns:
+        A pandas Styler, or the table itself when it is empty.
+    """
+    if table.empty:
+        return table
+    return table.style.format("{:.2f}", subset=[c for c in columns if c in table.columns])
+
+
 def _local(timestamp) -> pd.Timestamp:
     """Converts a naive UTC timestamp to Vancouver time."""
     return pd.Timestamp(timestamp).tz_localize("UTC").tz_convert(queries.LOCAL_TZ)
@@ -331,7 +346,8 @@ def action_tables(
     trips = actions.plan_trips(moves, int(van_capacity)).head(int(trips_available))
     target = _local(frame["target_time"].dropna().iloc[0])
     summary = problem_summary(risks, trips, moves, target)
-    return summary, trips.rename(columns=TRIP_HEADERS), risks.rename(columns=RISK_HEADERS)
+    trips = _two_decimals(trips.rename(columns=TRIP_HEADERS), [TRIP_HEADERS["farthest_km"]])
+    return summary, trips, risks.rename(columns=RISK_HEADERS)
 
 
 # ------------------------------------------------------------ Forecast Accuracy
@@ -472,6 +488,7 @@ def accuracy_chart(errors: pd.DataFrame) -> go.Figure | None:
         color_discrete_map=SERIES_COLORS,
         labels={"hour": "", "error": "Mean absolute error (bikes)"},
     )
+    figure.for_each_trace(lambda trace: trace.update(name=trace.name.capitalize()))
     return _style(figure)
 
 
@@ -497,6 +514,7 @@ def area_error_chart(errors: pd.DataFrame) -> go.Figure | None:
         labels={"area": "", "error": "Mean absolute error (bikes)"},
     )
     figure.update_layout(bargap=0.25, bargroupgap=0.05)
+    figure.for_each_trace(lambda trace: trace.update(name=trace.name.capitalize()))
     return _style(figure, 340)
 
 
@@ -524,7 +542,9 @@ def trust_table(area: str = ALL_AREAS) -> tuple[str, pd.DataFrame]:
         f"**Right now** the model is used at **{int(trust['trusted'].sum())}** of {len(trust)} stations and the "
         "baseline at the others, based on each station's scores of the last 24 hours."
     )
-    return summary, table[list(TRUST_HEADERS)].rename(columns=TRUST_HEADERS)
+    table = table[list(TRUST_HEADERS)].rename(columns=TRUST_HEADERS)
+    errors = [TRUST_HEADERS[c] for c in ("baseline_error", "model_error", "difference")]
+    return summary, _two_decimals(table, errors)
 
 
 def training_chart() -> go.Figure | None:
@@ -1157,6 +1177,10 @@ def build_app() -> gr.Blocks:
     return demo
 
 
+# Gradio sets table cells in a monospace font; use the page font instead.
+TABLE_CSS = ".table-wrap, .table-wrap * {font-family: var(--font) !important;}"
+
+
 def main() -> None:
     """Starts the web server; hosts such as Render set the PORT variable."""
     if IS_SIMULATION and not config.SIMULATION_DB.exists():
@@ -1166,7 +1190,7 @@ def main() -> None:
             "  uv run python simulation/replay.py\n"
             "or set DATABASE_URL to use live data."
         )
-    build_app().launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", "7860")))
+    build_app().launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", "7860")), css=TABLE_CSS)
 
 
 if __name__ == "__main__":
