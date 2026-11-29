@@ -10,7 +10,7 @@ Bike-share stations drift out of balance during the day: commuters empty the
 residential stations in the morning and fill Downtown, then reverse it in the
 evening. The dashboard is for Mobi's **dispatchers**: their vans can only fix a
 few stations an hour, so they need to know which ones will run empty or full next. This project collects
-the state of all 261 stations every 10 minutes, forecasts each station's bike
+the state of every station (262 in November 2026) every 10 minutes, forecasts each station's bike
 count one hour ahead, checks every forecast against what happened, and turns
 the result into a list of bike moves.
 
@@ -153,24 +153,39 @@ level with the baseline, which it does not yet beat: most stations do not change
 within an hour. The Forecast Accuracy tab shows the live scores of the forecasts
 themselves.
 
-## Project structure
+## Repository structure
 
 ```
-src/mobi/
-  config.py      endpoints, constants, database selection
-  db.py          schema (6 tables), engine, upsert
-  ingest.py      GBFS and Open-Meteo collection
-  features.py    feature building (lags, target, calendar, weather)
-  forecast.py    training, forecasting, correction, scoring
-  pipeline.py    one collection, forecasting and pruning cycle (entry point)
-  actions.py     rebalancing rules
-  accuracy.py    summaries of scored forecasts (dashboard)
-  queries.py     read-only, cached dashboard queries
-  app.py         Gradio dashboard (entry point)
-simulation/      synthetic network generator and forecast replay
-tests/           pytest suite
-docs/            architecture, tech stack, simulation walkthrough
+.
+├── src/mobi/              the application package (Python)
+│   ├── config.py          feed URLs, constants, choice of database
+│   ├── db.py              schema of the 6 tables, engine, idempotent upsert
+│   ├── ingest.py          collection from the GBFS feed and Open-Meteo
+│   ├── features.py        model features: lags, target, calendar, weather
+│   ├── forecast.py        training, next-hour forecasts, correction, scoring
+│   ├── pipeline.py        one collection and forecasting cycle (entry point)
+│   ├── actions.py         rebalancing rules: stations at risk, van trips
+│   ├── accuracy.py        summaries of scored forecasts for the dashboard
+│   ├── queries.py         read-only, cached queries behind the dashboard
+│   └── app.py             Gradio dashboard (entry point)
+├── simulation/            offline network: generator, replay, station list
+├── tests/                 pytest suite on temporary SQLite databases
+├── docs/                  architecture, deployment, tech stack, report
+├── .github/workflows/     the scheduled pipeline job (GitHub Actions)
+├── pyproject.toml         project metadata and dependency groups
+├── uv.lock                exact versions of every dependency
+├── requirements*.txt      the same pins for pip (full set, and dashboard only)
+├── render.yaml            Render Blueprint for the hosted dashboard
+└── INSTALL.md             step-by-step installation and troubleshooting
 ```
+
+| Folder | Role |
+|---|---|
+| `src/mobi/` | All production code. The pipeline (`pipeline.py`) writes to the database; the dashboard (`app.py`) only reads from it. Both run from the same modules, so the forecasts shown are the ones the pipeline logged. |
+| `simulation/` | `stations.csv` holds the real station locations and capacities. `generate.py` writes three weeks of synthetic bike counts and weather into `simulation/data/` (git-ignored), and `replay.py` runs the forecast loop over them as if live. Used to develop without credentials and to reproduce the results. |
+| `tests/` | Unit and integration tests for collection, features, forecasting, actions, accuracy and flows. `conftest.py` builds a small synthetic network, so the tests need no network access. |
+| `docs/` | `architecture.md` and `architecture.png` (how data moves), `deploy-render.md` (hosting the dashboard), `run-with-simulation.md` (tour of the dashboard on simulated data), `tech-stack.md` (libraries and why), `report.docx` (project report). |
+| `.github/workflows/` | `pipeline.yml` runs `python -m mobi.pipeline` every 10 minutes against the database in the `DATABASE_URL` secret. |
 
 ## Development
 
