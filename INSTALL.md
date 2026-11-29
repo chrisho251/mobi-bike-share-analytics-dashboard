@@ -93,7 +93,7 @@ bash: `unset DATABASE_URL`).
 
 ```bash
 python simulation/generate.py    # 21 days of synthetic history, ~20 seconds
-python simulation/replay.py      # forecasts and scores, ~6 minutes
+python simulation/replay.py      # forecasts and scores, 6 to 9 minutes
 python -m mobi.app               # dashboard
 ```
 

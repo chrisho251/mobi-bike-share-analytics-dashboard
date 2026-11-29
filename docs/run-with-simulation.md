@@ -66,7 +66,7 @@ Wrote 789,525 snapshots rows for 261 stations, ... into ...simulation/data/mobi_
 Options: `--days 21` (length of history), `--seed 42` (change for a different
 network). Rerunning replaces the previous simulation.
 
-## 5. Replay the forecasts (~6 minutes)
+## 5. Replay the forecasts (6 to 9 minutes)
 
 ```bash
 uv run python simulation/replay.py
