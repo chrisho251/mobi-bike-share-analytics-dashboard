@@ -1,4 +1,4 @@
-"""Summarises scored forecasts for the Forecast Accuracy tab.
+"""Summarises scored forecasts for the forecast accuracy panels of the Admin tab.
 
 Every function here is pure: it takes the output of queries.forecast_errors()
 (error sums per 10-minute target time and area) and returns a smaller frame.

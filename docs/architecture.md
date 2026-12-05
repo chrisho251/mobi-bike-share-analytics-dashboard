@@ -90,17 +90,32 @@ pipeline refuses to write live snapshots into the simulation database.
 
 A Gradio app (`mobi.app`) reads the database only and refreshes every 60
 seconds. Query results are cached for 30 seconds (live data) to 10 minutes
-(seven-day analyses). Nineteen panels in six tabs serve three audiences. An area
-filter above the tabs applies to the first four:
+(seven-day analyses). Four tabs go from daily operations to technical detail,
+so a dispatcher sees one screen and the detail stays one click away. An area
+filter above the tabs applies to all of them:
 
 | Tab | Panels | Audience |
 |---|---|---|
-| Live Overview | station map by fill level; empty and full stations over 24 h | dispatcher |
-| Next-Hour Actions | problem and first action; suggested van trips; stations at risk with an action each. Controls: risk, van capacity, trips available | dispatcher |
-| Forecast Accuracy | error versus the baseline (rolling 24 h); predicted versus actual bikes; error per hour and by area; training runs; forecast used per station. Controls: period or custom dates | data team |
-| Station Explorer | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
-| Demand Patterns | fill level by area and hour; activity in dry vs rainy hours; weekday morning and evening flow maps; net flow by area and hour | planning |
-| Monitoring | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); share of expected snapshots collected per day; stations reporting per snapshot | operations |
+| Today | headline numbers (empty, full, fares lost today, van trips next hour); station map by state (empty, nearly empty, OK, nearly full, full), filterable; next five van trips; tomorrow's plan. "All trips and settings": summary, all van trips, stations at risk. Controls: map filter, risk, van capacity, trips available | dispatcher |
+| Plan Ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by fares lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
+| Station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
+| Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
+
+**Fares lost** (`planning.station_losses`). A station's rentals per hour are
+the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the
+hours it had a bike. Times the hours it stood empty, that gives the rentals it
+missed, priced at the C$3 minimum fare. A snapshot with neither bikes nor docks
+counts as out of service, not empty. Snapshots miss trips made between them, so
+the amounts are a lower bound.
+
+**Tomorrow's plan** (`planning.rain_effects`, `planning.tomorrow_plan`). Riding
+activity in rainy and dry hours over the last 14 days is compared for four parts
+of the day (morning commute 7 to 10, midday 10 to 16, evening commute 16 to 19,
+evening 19 to 23); a part needs at least 2 hours of the day with rain to be
+measured. Tomorrow's hourly Open-Meteo forecast marks the wet parts, and the
+plan keeps commute shifts, moves a midday van to maintenance on wet middays,
+lowers the priority of the West End and Stanley Park stations in rain, and
+shortens wet evenings.
 
 Suggested moves follow these rules, all on the corrected forecast and within
 2 km:
@@ -118,11 +133,11 @@ Suggested moves follow these rules, all on the corrected forecast and within
 The at-risk table lists the emptiest short stations first, then the fullest
 full stations.
 
-The Demand Patterns tab also shows bike flows on weekdays over the last 7 days:
+The Plan Ahead tab also shows bike flows on weekdays over the last 7 days:
 a morning map, an evening map and net flow by area and hour. A flow is the
 change between two snapshots, so it is a lower bound. Changes of 8 bikes or
 more (`queries.VAN_JUMP`, taken to be vans) and changes across collection gaps
-are left out. The Monitoring tab's database size tile compares the real size
+are left out. The Admin tab's database size tile compares the real size
 with Neon's limit and checks that old rows are being deleted.
 
 ## Hosting

@@ -104,8 +104,8 @@ uv run python simulation/replay.py     # trains, forecasts and scores, 6 to 9 mi
 uv run python -m mobi.app              # dashboard on http://localhost:7860
 ```
 
-Open http://localhost:7860. A **SIMULATION MODE** banner at the top confirms
-the data source. Stop the server with `Ctrl+C`.
+Open http://localhost:7860. A yellow **Simulation** badge next to the title
+confirms the data source. Stop the server with `Ctrl+C`.
 
 The simulation is seeded, but by default it ends at the current time. To get
 exactly the numbers in the README results table, fix the end time:
@@ -172,7 +172,7 @@ You do not need to create tables. The first pipeline run creates all six:
 
 The free plan stops all writes at 1 GB per project. The pipeline deletes old rows on its
 own: snapshots after 30 days, forecasts after 14 days. The database stays near
-100 MB. The **Database size** tile on the Monitoring tab shows the current
+100 MB. The **Database size** tile on the Admin tab shows the current
 size.
 
 ### B2. Put the repository on your GitHub account
@@ -250,7 +250,7 @@ Wait about 30 minutes, then:
   **Monitoring** tab shows "Latest data" under 15 minutes old and green tiles.
 
 After about two hours the model trains for the first time. After a day the
-**Forecast Accuracy** tab has scores for every hour.
+**Forecast accuracy** section of the Admin tab has scores for every hour.
 
 ---
 
@@ -317,9 +317,9 @@ Render sets `PORT` itself, and the app reads it.
 Open the `https://<service-name>.onrender.com` address Render shows. Check
 that:
 
-- there is no SIMULATION MODE banner;
-- the Live Overview map shows a snapshot from the last 10 to 20 minutes;
-- all six tabs load;
+- there is no Simulation badge next to the title;
+- the header of the Today tab shows data from the last 10 to 20 minutes;
+- all four tabs load;
 - the Monitoring tiles are green.
 
 ### Free plan behaviour
@@ -361,6 +361,6 @@ that:
 | Port 7860 already in use | Stop the other server, or set `PORT`: `$env:PORT = "7861"` (PowerShell) or `PORT=7861 uv run python -m mobi.app` (bash). |
 | `weather failed` in a pipeline log | Open-Meteo was briefly unreachable. Weather is optional, and the next run retries. |
 | Render build fails | Check that `PYTHON_VERSION` is `3.12`. |
-| Render shows the SIMULATION MODE banner | `DATABASE_URL` is missing in the Render **Environment** settings. Add it and redeploy. |
+| Render shows the Simulation badge | `DATABASE_URL` is missing in the Render **Environment** settings. Add it and redeploy. |
 | `permission denied for table` on Render | Run the `GRANT` statements of C1 again on the right database. |
 | The site works but the data is old | The pipeline stopped, not the dashboard. Check the Actions runs and the cron-job.org history. |

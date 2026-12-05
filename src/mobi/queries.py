@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import case, func, select
 
-from mobi import features, forecast
+from mobi import features, forecast, planning
 from mobi.db import (
     get_engine,
     model_runs,
@@ -33,8 +33,9 @@ def ttl_cache(seconds: int):
         seconds: How long a result stays valid.
 
     Returns:
-        A decorator. The wrapped function returns a copy, so callers can
-        modify the result without corrupting the cache.
+        A decorator. The wrapped function returns a copy of a DataFrame result,
+        so callers can modify it without corrupting the cache. Other results
+        are returned as they are and must not be modified.
     """
 
     def decorator(function):
@@ -44,7 +45,8 @@ def ttl_cache(seconds: int):
 
         @wraps(function)
         def wrapper(*args):
-            return cached(int(time.time() // seconds), *args).copy()
+            result = cached(int(time.time() // seconds), *args)
+            return result.copy() if isinstance(result, pd.DataFrame) else result
 
         return wrapper
 
@@ -329,6 +331,30 @@ def rider_flows(changes: pd.DataFrame) -> pd.DataFrame:
     return kept
 
 
+def _changes(since) -> pd.DataFrame:
+    """Reads every non-zero change in bikes between a station's consecutive snapshots.
+
+    Args:
+        since: Naive UTC start of the window.
+
+    Returns:
+        Columns station_id, snapshot_time, previous_time and change.
+    """
+    c = station_status.c
+    window = {"partition_by": c.station_id, "order_by": c.snapshot_time}
+    steps = (
+        select(
+            c.station_id,
+            c.snapshot_time,
+            func.lag(c.snapshot_time).over(**window).label("previous_time"),
+            (c.num_bikes - func.lag(c.num_bikes).over(**window)).label("change"),
+        )
+        .where(c.snapshot_time >= since)
+        .subquery()
+    )
+    return features.read_query(select(steps).where(steps.c.change != 0))
+
+
 @ttl_cache(600)
 def weekday_flows(days: int = 7) -> pd.DataFrame:
     """Returns each station's average net bike flow by weekday hour.
@@ -349,18 +375,7 @@ def weekday_flows(days: int = 7) -> pd.DataFrame:
     if since is None:
         return pd.DataFrame()
     c = station_status.c
-    window = {"partition_by": c.station_id, "order_by": c.snapshot_time}
-    steps = (
-        select(
-            c.station_id,
-            c.snapshot_time,
-            func.lag(c.snapshot_time).over(**window).label("previous_time"),
-            (c.num_bikes - func.lag(c.num_bikes).over(**window)).label("change"),
-        )
-        .where(c.snapshot_time >= since)
-        .subquery()
-    )
-    changes = features.read_query(select(steps).where(steps.c.change != 0))
+    changes = _changes(since)
     if changes.empty:
         return pd.DataFrame()
     flows = rider_flows(changes)
@@ -379,6 +394,104 @@ def weekday_flows(days: int = 7) -> pd.DataFrame:
     net["net"] = net["net"] / net["local_hour"].map(weekdays)
     places = features.load_stations()[["station_id", "name", "area", "lat", "lon"]]
     return net.merge(places, on="station_id")
+
+
+def _availability(since) -> pd.DataFrame:
+    """Reads bikes and free docks of every snapshot since a naive UTC time."""
+    c = station_status.c
+    return features.read_query(
+        select(c.station_id, c.snapshot_time, c.num_bikes, c.num_docks).where(c.snapshot_time >= since)
+    )
+
+
+@ttl_cache(600)
+def station_losses(days: int = 7) -> pd.DataFrame:
+    """Estimates the rentals and fares each station lost while empty.
+
+    Args:
+        days: How many days of history to use.
+
+    Returns:
+        The columns of planning.station_losses plus name and area, largest
+        lost_fares first. Empty without data.
+    """
+    since = _since(24 * days)
+    if since is None:
+        return pd.DataFrame()
+    status = _availability(since)
+    changes = _changes(since)
+    riders = rider_flows(changes) if not changes.empty else pd.DataFrame(columns=["station_id", "change"])
+    table = planning.station_losses(status, riders, planning.step_hours(status["snapshot_time"]))
+    names = features.load_stations()[["station_id", "name", "area"]]
+    return table.merge(names, on="station_id")
+
+
+@ttl_cache(60)
+def losses_today() -> pd.DataFrame:
+    """Estimates the fares lost since local midnight of the newest snapshot.
+
+    Each station's empty hours today are priced with its pickup rate over the
+    last 7 days.
+
+    Returns:
+        Columns station_id, name, area, empty_hours and lost_fares. Empty
+        without data.
+    """
+    latest = latest_snapshot_time()
+    rates = station_losses(7)
+    if latest is None or rates.empty:
+        return pd.DataFrame()
+    midnight = to_local(pd.Series([latest])).iloc[0].normalize()
+    status = _availability(midnight.tz_convert("UTC").tz_localize(None).to_pydatetime())
+    step = planning.step_hours(status["snapshot_time"])
+    empty = ((status["num_bikes"] == 0) & (status["num_docks"] > 0)).groupby(status["station_id"]).sum() * step
+    empty = empty.rename("empty_hours")
+    table = rates[["station_id", "name", "area", "pickups_per_hour"]].merge(empty.reset_index(), on="station_id")
+    table["lost_fares"] = table["empty_hours"] * table["pickups_per_hour"] * planning.FARE_CAD
+    return table.drop(columns="pickups_per_hour")
+
+
+@ttl_cache(600)
+def rain_effects(days: int = 14) -> pd.DataFrame:
+    """Measures the change in riding in rainy hours for each part of the day.
+
+    Args:
+        days: How many days of history to use.
+
+    Returns:
+        Output of planning.rain_effects.
+    """
+    return planning.rain_effects(activity_by_hour(days))
+
+
+@ttl_cache(300)
+def weather_for_day(offset_days: int = 1) -> tuple[pd.Timestamp | None, pd.DataFrame]:
+    """Returns the hourly weather of a day relative to the newest snapshot.
+
+    Args:
+        offset_days: 1 for the day after the newest snapshot's local day.
+
+    Returns:
+        A tuple (local date, output of planning.day_weather). The date is None
+        without data.
+    """
+    latest = latest_snapshot_time()
+    if latest is None:
+        return None, pd.DataFrame()
+    day = to_local(pd.Series([latest])).iloc[0].normalize() + pd.Timedelta(days=offset_days)
+    return day, planning.day_weather(features.load_weather(), day, LOCAL_TZ)
+
+
+@ttl_cache(600)
+def rainy_hours(days: int = 14) -> int:
+    """Counts the past hours with rain in the last `days` days of weather."""
+    since = _since(24 * days)
+    weather = features.load_weather()
+    if since is None or weather.empty:
+        return 0
+    latest = latest_snapshot_time()
+    past = weather[(weather["time"] >= since) & (weather["time"] <= latest)]
+    return int((past["precipitation"] > 0).sum())
 
 
 @ttl_cache(300)

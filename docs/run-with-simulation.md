@@ -94,20 +94,18 @@ day
 uv run python -m mobi.app
 ```
 
-Open http://localhost:7860. A **SIMULATION MODE** banner confirms the data
-source. Stop the server with `Ctrl+C`.
+Open http://localhost:7860. A yellow **Simulation** badge next to the title
+confirms the data source. Stop the server with `Ctrl+C`.
 
 | Tab | What to look at |
 |---|---|
-| Live Overview | Station map coloured by fill level; empty and full stations over 24 h. |
-| Next-Hour Actions | The problem and first action; van trips and stations at risk. Change the van capacity and the trips available. |
-| Forecast Accuracy | Whether the forecasts improve against the baseline; predicted versus actual bikes. Pick a period or custom dates. |
-| Station Explorer | Pick a station and a period of 1 to 7 days: its bikes with the forecasts made an hour earlier, and which forecast it uses. |
-| Demand Patterns | Fill level by area and hour; activity in dry vs rainy hours; where bikes leave and arrive on weekday mornings and evenings. |
-| Monitoring | Status board (green / amber / red tiles, including database size), data collected per day, stations reporting. |
+| Today | Headline numbers, the station map by state, the next van trips and tomorrow's plan. Open "All trips and settings" to change the van capacity and the trips available. |
+| Plan Ahead | Tomorrow's rain and expected riding, how rain changes riding, the stations that lose the most fares, and weekday flows. |
+| Station | Pick a station and a period of 1 to 7 days: its bikes with the forecasts made an hour earlier, and which forecast it uses. |
+| Admin | Status board (green / amber / red tiles, including database size), data collected per day, stations reporting, and the forecast accuracy panels. |
 
 The simulation stops at the moment it was generated, so "minutes ago" keeps
-growing and the Monitoring tab turns the "Latest data" tile red: expected, not an error.
+growing and the Admin tab turns the "Latest data" tile red: expected, not an error.
 Regenerate (steps 4 and 5) for fresh timestamps.
 
 ## 7. Run the tests (optional)

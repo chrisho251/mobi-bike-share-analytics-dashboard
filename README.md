@@ -37,25 +37,30 @@ the result into a list of bike moves.
   first. Stations forecast over 90 % full are emptied into nearby stations
   with room, so riders can return bikes. Moves from the same station are
   grouped into trips of up to 20 bikes.
+- **Puts a price on empty stations.** Each station's rentals per hour while it
+  has bikes, times the hours it stood empty, gives the rentals it missed,
+  priced at the C$3 minimum fare. Stations are ranked by money lost, not by
+  fill level.
+- **Plans tomorrow around the rain.** The change in riding in rainy hours is
+  measured for each part of the day and applied to Open-Meteo's forecast for
+  tomorrow, which gives a plan in words: which shifts to keep, when to move a
+  van to maintenance, which stations to deprioritise.
 - **Shows where bikes go.** Morning and evening maps of the stations that lose
-  and gain bikes on weekdays, on the Demand Patterns tab.
+  and gain bikes on weekdays, on the Plan Ahead tab.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 
 ## Dashboard
 
-Six tabs, refreshed every minute. An area filter applies to the first four;
-each tab adds its own controls (station state, risk, van capacity and number of
-trips, date range, station and forecast).
+Four tabs, from daily operations to technical detail, refreshed every minute.
+An area filter at the top applies to all of them.
 
 | Tab | For | Shows |
 |---|---|---|
-| Live Overview | dispatcher | station map coloured by fill level; empty and full stations over 24 h |
-| Next-Hour Actions | dispatcher | the problem and the first action in words; suggested van trips; stations at risk, each with a suggested action |
-| Forecast Accuracy | data team | error versus the baseline over time; predicted versus actual bikes; error per hour and per area for any dates; every training run; which forecast each station uses now |
-| Station Explorer | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
-| Demand Patterns | planning | fill level by area and hour of day; activity in dry and rainy hours |
-| Monitoring | operations | status tiles (data age, completeness, stations, weather, model, scoring); data collected per day; stations reporting |
+| Today | dispatcher | four headline numbers (stations empty, stations full, fares lost today, van trips next hour); a station map by state; the next five van trips in words; tomorrow's plan from the weather forecast. "All trips and settings" opens the full trip list, the stations at risk and the controls (risk, van capacity, trips available) |
+| Plan Ahead | planner | tomorrow's rain by hour with the riding expected; how rain changes riding in each part of the day; the 20 stations that lost the most fares in 7 days; weekday flow maps and fill level by area and hour |
+| Station | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
+| Admin | data team, operations | status tiles (data age, completeness, stations, weather, model, scoring, database size); data collected per day; stations reporting; forecast accuracy (error versus the baseline over time, predicted versus actual, error per hour and area, training runs, forecast used per station) |
 
 ## Quick start
 
@@ -154,7 +159,7 @@ baseline, over 502 training runs, from the `model_runs` table.
 The large step is a change of method made by the team after the logged scores
 showed the first model failing, not the model learning. Since then the model is
 level with the baseline, which it does not yet beat: most stations do not change
-within an hour. The Forecast Accuracy tab shows the live scores of the forecasts
+within an hour. The Forecast accuracy section of the Admin tab shows the live scores of the forecasts
 themselves.
 
 [docs/business-analysis.md](docs/business-analysis.md) turns a week of live data
@@ -173,6 +178,7 @@ into findings and recommendations for Mobi's operations.
 │   ├── pipeline.py        one collection and forecasting cycle (entry point)
 │   ├── actions.py         rebalancing rules: stations at risk, van trips
 │   ├── accuracy.py        summaries of scored forecasts for the dashboard
+│   ├── planning.py        fares lost per station; rain effect and tomorrow's plan
 │   ├── queries.py         read-only, cached queries behind the dashboard
 │   └── app.py             Gradio dashboard (entry point)
 ├── simulation/            offline network: generator, replay, station list
