@@ -6,7 +6,10 @@ What is left to do, and findings worth keeping. Last updated 6 December
 The course submission was due on 29 November. The report
 (`docs/report.docx`) was finished that day with a business analysis section
 and references. On 5 and 6 December the dashboard was redesigned around a
-dispatcher's day: four tabs, Today, Plan Ahead, Station and Admin.
+dispatcher's day. On 6 December, for the pitch to the Applied Research Centre
+on 9 December, it was split into two parts, Bike inventory (for Mobi staff)
+and Riding safely (for riders, with weather warnings), and Neon's use was cut
+(branch `feat/riding-safely`).
 
 ## To do
 
@@ -19,18 +22,19 @@ dispatcher's day: four tabs, Today, Plan Ahead, Station and Admin.
   conflicts with `main` in `README.md`, `docs/architecture.md` and `app.py`;
   its table belongs in the Admin tab's "Forecast accuracy" panel now.
 
-### Live dashboard
+### Live dashboard, before the rehearsal on 8 December
 
-- [ ] **Deploy the redesign** (`fe93a8d` and `25ceed3`), then open every tab on
-  the live site. The planning module (fares lost, rain effect, tomorrow's plan)
-  has not yet run against live data.
-- [ ] **Confirm the public link works.** `mobi-dashboard.onrender.com` accepted
-  connections but never answered on 28 November (that address is a guess from
-  `render.yaml`). Free Render services sleep, so wake it before showing it.
-- [ ] **Check Neon's usage page.** Going over the free limits (5 GB of network
-  transfer or 100 compute-hours a month) suspends the database, which would
-  stop the pipeline and take the live dashboard down. See "Cut Neon network
-  transfer" below.
+- [ ] **Merge and deploy `feat/riding-safely`**, then open every tab on the
+  live site. The planning module (money lost, rain effect, tomorrow's plan)
+  and the redesign of 5 December have not yet run against live data.
+- [x] **The public link works.** It is `mobi-dashboard-egfw.onrender.com`
+  (from `docs/deploy-render.md`), not the guess `mobi-dashboard.onrender.com`.
+  On 6 December it answered after a 62-second cold start: wake it a minute
+  before showing it.
+- [ ] **Check Neon's usage page.** Neon suspended the database on
+  30 November ("exceeded the quota"); the pipeline has run again since the
+  monthly reset on 1 December. Find out which limit was hit (5 GB of network
+  transfer or 100 compute-hours a month) and check this month's use.
 - [ ] **Check the code from a fresh clone of `main`.** The check passed on
   28 November, before the redesign, with uv and with pip on Windows; macOS and
   Linux are untested.
@@ -57,20 +61,24 @@ dispatcher's day: four tabs, Today, Plan Ahead, Station and Admin.
 
 ### Follow-ups to recent changes
 
-- [ ] **Cut Neon network transfer.** The pipeline probably reads more than the
-  free 5 GB a month (estimates under Findings). Compare with Neon's usage page
-  first, then retrain once a day instead of hourly, and read less in each run,
-  for example by scoring in SQL. Daily retraining changes what the README, the
-  architecture page and the dashboard text say.
-- [ ] **Estimate what the dashboard itself uses.** The transfer estimates cover
-  the pipeline only. Open dashboard pages also read from Neon and keep it awake;
-  the redesign added queries for the Plan Ahead tab.
-- [ ] **Check the size tile against Neon's console.** The tile is now on the
+- [x] **Cut Neon network transfer** (`feat/riding-safely`). The model is
+  retrained once a day instead of hourly and stored compressed (69 KB instead
+  of 866 KB on simulated data), the trust rule is averaged in SQL, and scoring
+  reads fewer snapshots.
+- [x] **Stop open dashboard pages keeping Neon awake** (`feat/riding-safely`).
+  Queries are cached for one 10-minute pipeline cycle, renewed 90 seconds after
+  each run starts, so pages read while the pipeline keeps Neon awake anyway.
+- [ ] **Compute hours are still tight.** A run every 10 minutes keeps Neon
+  awake about 5.5 minutes in 10, roughly 99 compute-hours a month at the
+  smallest size against a limit of 100. Check the figure on Neon's usage page
+  after the changes; if it is over, run every 15 minutes or move off the free
+  plan.
+- [ ] **Check the size tile against Neon's console.** The tile is on the
   Admin tab. `pg_database_size` may not match the figure Neon applies its limit
   to. Neon says deletes also fail at the limit, so retention could not recover
   from a full database: act on the tile's 70 % warning.
-- [ ] **Check the load time of the flow charts on Neon.** They are now under
-  "Weekday patterns" on the Plan Ahead tab. Their query took 4.2 s on 21 days
+- [ ] **Check the load time of the flow charts on Neon.** They are under
+  "Weekday patterns" in Bike inventory › Plan ahead. Their query took 4.2 s on 21 days
   of simulated data in SQLite; results are cached for 10 minutes.
 - [ ] **Run the dashboard tests in CI.** Two tests in `tests/test_flows.py`
   need Gradio and are skipped by a plain `uv run pytest`, which is what the CI
@@ -91,12 +99,25 @@ dispatcher's day: four tabs, Today, Plan Ahead, Station and Admin.
 - [ ] **Check whether the live model is useful (mid-December).** With 3–4 weeks
   of live data, compare live accuracy and update the README's Results table. If
   the model only matches the baseline, the features need work.
-- [ ] **Area filter on the rest of the dashboard.** The area dropdown now sits
-  in the header and filters Today, the top of Plan Ahead and the Admin tab's
-  forecast accuracy. It does not filter the weekday patterns, the heatmap, the
+- [ ] **Area filter on the rest of the dashboard.** The area dropdown sits in
+  the header and filters Right now, the top of Plan ahead, Riding safely and
+  the Admin tab's forecast accuracy. It does not filter the weekday patterns, the heatmap, the
   dry-against-rain chart or pipeline health.
 - [ ] **Better trips, if dispatchers use them.** Trips that collect from more
   than one station, and drop-offs ordered as a route.
+
+### Riding safely
+
+- [ ] **Weather per station, not per area.** Warnings use one forecast per
+  area (six points). A finer grid, about 2.5 km like the weather models, would
+  need a point per grid cell with stations; per station (about 260 points)
+  would exceed Open-Meteo's free 10,000 calls a day if fetched every 10 minutes.
+- [ ] **Darkness starts an hour late.** Open-Meteo's hourly `is_day` still says
+  day at 17:00 in December, though the sun sets around 16:15. Compute sunset
+  instead if it matters.
+- [ ] **Link weather to the bikes to move.** Rain next hour means fewer
+  rentals, so some refills can wait. Tomorrow's plan already uses the rain
+  effect; the "Right now" screen does not.
 
 ### More statistics
 
@@ -121,6 +142,11 @@ dispatcher's day: four tabs, Today, Plan Ahead, Station and Admin.
   what it contains first.
 
 ## Findings
+
+- **Neon suspended the database on 30 November** with "Your account or project
+  has exceeded the quota". The pipeline failed from 18:20 UTC (11:20 in
+  Vancouver) until the monthly reset on 1 December. A suspended database also
+  stopped the dashboard from starting, which it now does without one.
 
 - **`last_reported` is not usable.** Every station's `last_reported` equals
   the feed's own timestamp, so the provider fills in the current time. It
