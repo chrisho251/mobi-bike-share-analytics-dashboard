@@ -122,7 +122,10 @@ def get_engine() -> Engine:
         if url.startswith("sqlite:///"):
             # SQLite creates the file but not its folder.
             Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
-        _engine = create_engine(url, pool_pre_ping=True)
+        # Without a timeout an unreachable database hangs every page refresh.
+        # Ten seconds leaves room for Neon to wake from suspend (a few seconds).
+        connect_args = {} if url.startswith("sqlite") else {"connect_timeout": 10}
+        _engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
     return _engine
 
 def upsert(

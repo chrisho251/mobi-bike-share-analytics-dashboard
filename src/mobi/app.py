@@ -6,6 +6,7 @@ Four tabs, from daily operations to the technical detail:
                today, the next van trips, a station map and tomorrow's plan.
 * Plan Ahead - planners: tomorrow's weather and expected riding, how rain changes
                riding, the stations that lose the most money, weekday flows.
+* Riding safely - riders: next-hour weather warnings for each area.
 * Station    - one station's bikes and forecasts.
 * Admin      - pipeline health and forecast accuracy.
 
@@ -13,18 +14,24 @@ Run with: uv run --extra app python -m mobi.app
 """
 
 import html
+import logging
 import os
+from functools import wraps
 
 import gradio as gr
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import requests
 from plotly.subplots import make_subplots
+from sqlalchemy.exc import SQLAlchemyError
 
-from mobi import accuracy, actions, config, forecast, planning, queries
+from mobi import accuracy, actions, config, forecast, planning, queries, safety
 from mobi.accuracy import ALL_AREAS, CUSTOM_PERIOD, PERIODS
 from mobi.ingest import utcnow
 from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
+
+logger = logging.getLogger("app")
 
 REFRESH_SECONDS = 60
 MAX_TRIPS = 25
@@ -332,17 +339,18 @@ def problem_summary(risks: pd.DataFrame, trips: pd.DataFrame, moves: pd.DataFram
     return "\n\n".join(lines)
 
 
-def header_html(frame: pd.DataFrame) -> str:
+def header_html(frame: pd.DataFrame, message: str = EMPTY_MESSAGE) -> str:
     """Builds the page header: title and how fresh the data is.
 
     Args:
         frame: Output of queries.overview().
+        message: What to say when frame is empty.
 
     Returns:
         An HTML fragment.
     """
     if frame.empty:
-        fresh = EMPTY_MESSAGE
+        fresh = message
     else:
         latest = frame["snapshot_time"].iloc[0]
         fresh = (
@@ -354,6 +362,45 @@ def header_html(frame: pd.DataFrame) -> str:
         '<div class="mb-header"><div class="mb-brand"><span class="mb-logo">🚲</span>'
         f'<div><div class="mb-title">Mobi dispatch {badge}</div><div class="mb-sub">{fresh}</div></div></div></div>'
     )
+
+
+DB_UNAVAILABLE = (
+    "Live bike data cannot be reached right now; it is retried every minute. "
+    "The riding-safety warnings still work."
+)
+
+
+def refresh_header() -> str:
+    """Builds the header, saying so when the database cannot be reached."""
+    try:
+        return header_html(queries.overview())
+    except SQLAlchemyError:
+        logger.exception("database unavailable")
+        return header_html(pd.DataFrame(), DB_UNAVAILABLE)
+
+
+def _guarded(function, outputs: int):
+    """Keeps a panel as it is when the database cannot be reached.
+
+    Without this, a database outage shows an error in every panel each minute.
+
+    Args:
+        function: A refresh function.
+        outputs: How many components it updates.
+
+    Returns:
+        The function, returning gr.skip() for every output on a database error.
+    """
+
+    @wraps(function)
+    def run(*args):
+        try:
+            return function(*args)
+        except SQLAlchemyError:
+            logger.exception("%s: database unavailable", function.__name__)
+            return gr.skip() if outputs == 1 else tuple(gr.skip() for _ in range(outputs))
+
+    return run
 
 
 def _kpi(label: str, value: str, detail: str, tone: str = "") -> str:
@@ -453,8 +500,8 @@ def refresh_today(area: str, show: str, risk: str, van_capacity: int, trips_avai
         trips_available: How many trips the vans can make this hour.
 
     Returns:
-        Header, headline cards, map, next trips, tomorrow's plan, the summary
-        and both tables of "All trips and settings".
+        Headline cards, map, next trips, tomorrow's plan, the summary and both
+        tables of "All trips and settings".
     """
     frame = queries.overview()
     local = filter_area(frame, area)
@@ -467,7 +514,6 @@ def refresh_today(area: str, show: str, risk: str, van_capacity: int, trips_avai
         summary = problem_summary(risks, trips, moves, _local(frame["target_time"].dropna().iloc[0]))
     table = _two_decimals(trips.rename(columns=TRIP_HEADERS), [TRIP_HEADERS["farthest_km"]])
     return (
-        header_html(frame),
         kpi_cards(local, all_trips, area),
         station_map(local, show, area),
         next_trips_html(all_trips),
@@ -577,6 +623,199 @@ def refresh_plan(area: str) -> tuple:
         Tomorrow's chart, the rain effect chart, the loss summary and table.
     """
     return (tomorrow_chart(), rain_effect_chart(), *loss_table(area))
+
+
+# --------------------------------------------------------------- Riding safely
+
+# Colour, symbol and word of each safety level; the level never depends on
+# colour alone. "info" only carries tips, so it looks like "good".
+LEVEL_STYLE = {
+    safety.GOOD: {"color": "#1f8a4c", "fill": "#e6f5ec", "icon": "✓"},
+    safety.INFO: {"color": "#1f8a4c", "fill": "#e6f5ec", "icon": "✓"},
+    safety.CAUTION: {"color": "#b86e00", "fill": "#fff3d6", "icon": "!"},
+    safety.DANGER: {"color": "#c0392b", "fill": "#fde8e8", "icon": "✕"},
+}
+HOURS_SHOWN = 8
+WEATHER_UNAVAILABLE = "The weather forecast cannot be reached right now. It is retried every 10 minutes."
+SAFETY_TIPS = """<div class="mb-card"><div class="mb-card-title">Before every ride</div>
+<ul class="mb-plan-list">
+<li>Check the brakes, tyres and lights. If something is wrong, dock the bike and take another.</li>
+<li>Wear a helmet: it is the law in British Columbia.</li>
+<li>Use bike lanes where you can, signal your turns and give pedestrians room.</li>
+<li>Never ride with headphones in both ears or a phone in your hand.</li>
+</ul></div>"""
+SAFETY_NOTE = (
+    "Weather from Open-Meteo, forecast for each of the six areas and refreshed every 10 minutes. "
+    "Every station shows its area's forecast: weather models work on a grid of about 2.5 km, "
+    "so nearby stations share one anyway."
+)
+
+
+@queries.ttl_cache()
+def _fetch_weather() -> pd.DataFrame:
+    """Downloads the area forecasts once per cycle (failures are not cached)."""
+    return safety.fetch_area_weather()
+
+
+def area_weather() -> pd.DataFrame:
+    """Returns the area forecasts, or an empty frame when Open-Meteo is unreachable."""
+    try:
+        return _fetch_weather()
+    except requests.RequestException:
+        logger.exception("weather forecast unavailable")
+        return pd.DataFrame()
+
+
+def _level_word(level: str) -> str:
+    """Renders a safety level as a coloured pill with its symbol and word."""
+    style = LEVEL_STYLE[level]
+    return (
+        f'<span class="sf-pill" style="color:{style["color"]};background:{style["fill"]}">'
+        f'{style["icon"]} {safety.LEVEL_WORDS[level]}</span>'
+    )
+
+
+def safety_banner(outlook: pd.DataFrame) -> str:
+    """Builds the one-line verdict for the next hour across the network.
+
+    Args:
+        outlook: Output of safety.area_outlook.
+
+    Returns:
+        An HTML banner coloured by the worst level.
+    """
+    if outlook.empty:
+        return f'<div class="sf-banner" style="--level:{MUTED}">{WEATHER_UNAVAILABLE}</div>'
+    level, sentence = safety.headline(outlook)
+    style = LEVEL_STYLE[level]
+    until = _local(utcnow()) + pd.Timedelta(hours=1)
+    return (
+        f'<div class="sf-banner" style="--level:{style["color"]};background:{style["fill"]}">'
+        f'<div class="sf-banner-word" style="color:{style["color"]}">{style["icon"]} {safety.LEVEL_WORDS[level]}</div>'
+        f'<div class="sf-banner-text">{html.escape(sentence)}</div>'
+        f'<div class="sf-banner-sub">Next hour, until about {until:%H:%M}</div></div>'
+    )
+
+
+def area_cards(outlook: pd.DataFrame, area: str) -> str:
+    """Builds one card per area with its weather and warnings for the next hour.
+
+    Args:
+        outlook: Output of safety.area_outlook.
+        area: An area name, or ALL_AREAS.
+
+    Returns:
+        HTML cards, worst level first.
+    """
+    outlook = filter_area(outlook, area)
+    if outlook.empty:
+        return ""
+    order = outlook["level"].map(safety.LEVELS.index)
+    cards = []
+    for row in outlook.assign(order=order).sort_values(["order", "area"], ascending=[False, True]).itertuples():
+        items = "".join(
+            f'<li><b>{alert.icon} {html.escape(alert.title)}.</b> {html.escape(alert.advice)}</li>'
+            for alert in row.alerts
+        )
+        cards.append(
+            f'<div class="sf-card" style="--level:{LEVEL_STYLE[row.level]["color"]}">'
+            f'<div class="sf-card-head"><span class="sf-area">{html.escape(row.area)}</span>{_level_word(row.level)}</div>'
+            f'<div class="sf-sky">{row.sky} · {row.temperature:.0f} °C, feels like {row.feels_like:.0f} °C</div>'
+            f'<div class="sf-stats">Rain {row.precipitation:.1f} mm · Wind {row.wind:.0f} km/h, '
+            f'gusts {row.gusts:.0f} km/h</div><ul class="sf-alerts">{items}</ul></div>'
+        )
+    return '<div class="sf-grid">' + "".join(cards) + "</div>"
+
+
+def hours_strip(weather: pd.DataFrame, area: str) -> str:
+    """Rates the coming hours, so riders can pick a safer time.
+
+    Args:
+        weather: Output of safety.parse_forecast.
+        area: An area name, or ALL_AREAS for the worst of all areas.
+
+    Returns:
+        An HTML card with one tile per hour.
+    """
+    hours = safety.hourly_outlook(weather, utcnow(), None if area == ALL_AREAS else area)
+    where = "worst of all areas" if area == ALL_AREAS else area
+    title = f'<div class="mb-card-title">The next hours ({html.escape(where)})</div>'
+    if hours.empty:
+        return f'<div class="mb-card">{title}<p class="mb-muted">{WEATHER_UNAVAILABLE}</p></div>'
+    tiles = []
+    for row in hours.head(HOURS_SHOWN).itertuples():
+        style = LEVEL_STYLE[row.level]
+        start = _local(row.time) - pd.Timedelta(hours=1)
+        icon = row.sky.split(" ")[0]
+        tiles.append(
+            f'<div class="sf-hour" style="border-top-color:{style["color"]}">'
+            f'<div class="sf-hour-time">{start:%H:%M}</div><div class="sf-hour-icon">{icon}</div>'
+            f'<div class="sf-hour-temp">{row.temperature:.0f} °C</div>'
+            f'<div class="sf-hour-detail">💧 {row.precipitation:.1f} mm<br>💨 {row.gusts:.0f} km/h'
+            f'{"<br>🔦 dark" if row.dark else ""}</div>'
+            f'<div class="sf-hour-level" style="color:{style["color"]}">{style["icon"]} '
+            f'{safety.LEVEL_WORDS[row.level]}</div></div>'
+        )
+    return f'<div class="mb-card">{title}<div class="sf-hours">{"".join(tiles)}</div></div>'
+
+
+def safety_map(outlook: pd.DataFrame, area: str) -> go.Figure | None:
+    """Maps the stations coloured by their area's safety level, with bikes to rent.
+
+    Args:
+        outlook: Output of safety.area_outlook.
+        area: An area name, or ALL_AREAS.
+
+    Returns:
+        A Plotly map, or None without weather or station data.
+    """
+    if outlook.empty:
+        return None
+    try:
+        stations = filter_area(queries.overview(), area)
+    except SQLAlchemyError:
+        logger.exception("station data unavailable")
+        return None
+    if stations.empty:
+        return None
+    frame = stations.merge(outlook[["area", "level", "sky", "temperature", "precipitation", "gusts"]], on="area")
+    frame["safety"] = frame["level"].map(safety.LEVEL_WORDS)
+    colors = {safety.LEVEL_WORDS[level]: style["color"] for level, style in LEVEL_STYLE.items()}
+    figure = px.scatter_map(
+        frame, lat="lat", lon="lon", color="safety", color_discrete_map=colors,
+        category_orders={"safety": list(dict.fromkeys(safety.LEVEL_WORDS.values()))},
+        hover_name="name",
+        hover_data={
+            "sky": True, "temperature": ":.0f", "precipitation": ":.1f", "gusts": ":.0f",
+            "num_bikes": True, "num_docks": True, "safety": False, "lat": False, "lon": False,
+        },
+        labels={
+            "sky": "Next hour", "temperature": "°C", "precipitation": "Rain (mm)", "gusts": "Gusts (km/h)",
+            "num_bikes": "Bikes to rent", "num_docks": "Free docks",
+        },
+    )
+    figure.update_traces(marker={"size": 12, "opacity": 0.9})
+    figure.update_layout(
+        height=460, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        map={"style": "carto-positron", **map_view(frame, area)},
+        legend={"orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)", "title_text": ""},
+        font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 14},
+    )
+    return figure
+
+
+def refresh_safety(area: str) -> tuple:
+    """Recomputes the Riding safely tab.
+
+    Args:
+        area: An area name, or ALL_AREAS.
+
+    Returns:
+        The banner, the area cards, the hourly strip and the map.
+    """
+    weather = area_weather()
+    outlook = safety.area_outlook(weather, utcnow()) if not weather.empty else pd.DataFrame()
+    return safety_banner(outlook), area_cards(outlook, area), hours_strip(weather, area), safety_map(outlook, area)
 
 
 # ------------------------------------------------------------ Forecast Accuracy
@@ -1320,6 +1559,28 @@ APP_CSS = f"""
 .mb-plan-list li {{margin: 4px 0;}}
 .mb-muted {{color: {MUTED}; font-size: 13px; margin: 6px 0 0;}}
 .mb-note {{color: {MUTED}; font-size: 12px; margin: 10px 0 0;}}
+.sf-banner {{border-left: 8px solid var(--level); border-radius: 14px; padding: 16px 20px; background: white;
+             box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
+.sf-banner-word {{font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;}}
+.sf-banner-text {{font-size: 22px; font-weight: 600; color: {INK}; margin: 4px 0;}}
+.sf-banner-sub {{font-size: 14px; color: {MUTED};}}
+.sf-grid {{display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;}}
+.sf-card {{background: white; border-radius: 14px; padding: 14px 16px; border-top: 6px solid var(--level);
+           box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
+.sf-card-head {{display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;}}
+.sf-area {{font-size: 18px; font-weight: 700; color: {INK};}}
+.sf-pill {{font-size: 13px; font-weight: 700; border-radius: 999px; padding: 3px 10px; white-space: nowrap;}}
+.sf-sky {{font-size: 16px; color: {INK}; margin-top: 6px;}}
+.sf-stats {{font-size: 14px; color: {MUTED}; margin: 2px 0 6px;}}
+.sf-alerts {{margin: 0; padding-left: 18px; font-size: 15px; color: {INK};}}
+.sf-alerts li {{margin: 4px 0;}}
+.sf-hours {{display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px;}}
+.sf-hour {{border: 1px solid #e6eaee; border-top: 6px solid; border-radius: 12px; padding: 10px; text-align: center;}}
+.sf-hour-time {{font-size: 16px; font-weight: 700; color: {INK};}}
+.sf-hour-icon {{font-size: 28px; line-height: 1.3;}}
+.sf-hour-temp {{font-size: 18px; font-weight: 600; color: {INK};}}
+.sf-hour-detail {{font-size: 13px; color: {MUTED}; margin: 4px 0;}}
+.sf-hour-level {{font-size: 13px; font-weight: 700;}}
 """
 
 # Force the light theme: the custom cards are designed for a white page.
@@ -1340,9 +1601,9 @@ def build_app() -> gr.Blocks:
     Returns:
         The Gradio app, ready to launch.
     """
-    stations = queries.station_list()
-    names = sorted(stations["name"].tolist())
-    areas = [ALL_AREAS, *sorted(stations["area"].dropna().unique())]
+    # Station names are loaded with the page, so the app starts even when the
+    # database cannot be reached; areas come from the configuration.
+    areas = [ALL_AREAS, *sorted(config.AREA_ANCHORS)]
     with gr.Blocks(title="Mobi dispatch") as demo:
         timer = gr.Timer(REFRESH_SECONDS)
         with gr.Row(equal_height=True):
@@ -1381,6 +1642,18 @@ def build_app() -> gr.Blocks:
                     column_widths=["17%", "15%", "8%", "8%", "7%", "7%", "10%", "28%"],
                 )
 
+        with gr.Tab("Riding safely") as safety_tab:
+            safety_banner_html = gr.HTML()
+            with gr.Row():
+                with gr.Column(scale=3):
+                    safety_cards = gr.HTML()
+                with gr.Column(scale=2):
+                    safety_map_plot = gr.Plot(show_label=False)
+            safety_hours = gr.HTML()
+            with gr.Row():
+                gr.HTML(SAFETY_TIPS)
+                gr.Markdown(SAFETY_NOTE)
+
         with gr.Tab("Plan Ahead") as plan_tab:
             with gr.Row():
                 tomorrow_plot = gr.Plot(label="Tomorrow: rain and expected riding")
@@ -1400,7 +1673,7 @@ def build_app() -> gr.Blocks:
         with gr.Tab("Station") as explorer_tab:
             gr.Markdown("**Can I trust the forecast at this station?** Dots on the line mean the forecast was right.")
             with gr.Row():
-                picker = gr.Dropdown(choices=names, value=names[0] if names else None, label="Station")
+                picker = gr.Dropdown(choices=[], label="Station")
                 window = gr.Dropdown(choices=list(HISTORY_WINDOWS), value="Last 24 hours", label="Period")
                 shown = gr.CheckboxGroup(
                     choices=list(FORECAST_LABELS.values()), value=[FORECAST_LABELS["corrected"]], label="Forecasts"
@@ -1438,10 +1711,12 @@ def build_app() -> gr.Blocks:
         # Each group: tabs, function, inputs, outputs. A group is recomputed on
         # load, every minute, and when one of its inputs changes.
         groups = [
+            ([], refresh_header, [], [header]),
             (
                 [today_tab], refresh_today, [area, show, risk, van_capacity, trips_available],
-                [header, cards, map_plot, next_trips, tomorrow, actions_summary, moves_table, risk_table],
+                [cards, map_plot, next_trips, tomorrow, actions_summary, moves_table, risk_table],
             ),
+            ([safety_tab], refresh_safety, [area], [safety_banner_html, safety_cards, safety_hours, safety_map_plot]),
             ([plan_tab], refresh_plan, [area], [tomorrow_plot, rain_plot, loss_summary, loss_frame]),
             ([explorer_tab], station_chart, [picker, window, shown], [station_note, station_plot]),
             (
@@ -1452,6 +1727,7 @@ def build_app() -> gr.Blocks:
             ([], refresh_flows, [], [morning_plot, evening_plot, flow_plot]),
         ]
         for tabs, function, inputs, outputs in groups:
+            function = _guarded(function, len(outputs))
             demo.load(function, inputs=inputs, outputs=outputs)
             timer.tick(function, inputs=inputs, outputs=outputs, show_progress="hidden")
             for tab in tabs:
@@ -1465,7 +1741,9 @@ def build_app() -> gr.Blocks:
         period.change(
             lambda value: [gr.update(visible=value == CUSTOM_PERIOD)] * 2, inputs=period, outputs=[start, end]
         )
-        area.change(station_choices, inputs=[area, picker], outputs=picker)
+        choose = _guarded(station_choices, 1)
+        demo.load(choose, inputs=[area, picker], outputs=picker)
+        area.change(choose, inputs=[area, picker], outputs=picker)
     return demo
 
 
