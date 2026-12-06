@@ -126,7 +126,7 @@ database: it costs no Neon quota and stays up when the database is down.
 **Money lost** (`planning.station_losses`). A station's rentals per hour are
 the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the
 hours it had a bike. Times the hours it stood empty, that gives the rentals it
-missed, priced at the C$3 minimum fare. A snapshot with neither bikes nor docks
+missed, priced at the $3 CAD minimum fare. A snapshot with neither bikes nor docks
 counts as out of service, not empty. Snapshots miss trips made between them, so
 the amounts are a lower bound.
 

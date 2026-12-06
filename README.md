@@ -39,7 +39,7 @@ the result into a list of bike moves.
   grouped into van loads of up to 20 bikes.
 - **Puts a price on empty stations.** Each station's rentals per hour while it
   has bikes, times the hours it stood empty, gives the rentals it missed,
-  priced at the C$3 minimum fare. Stations are ranked by money lost, not by
+  priced at the $3 CAD minimum fare. Stations are ranked by money lost, not by
   fill level.
 - **Plans tomorrow around the rain.** The change in riding in rainy hours is
   measured for each part of the day and applied to Open-Meteo's forecast for

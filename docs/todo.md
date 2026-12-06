@@ -87,7 +87,7 @@ and Riding safely (for riders, with weather warnings), and Neon's use was cut
   Set it to what Mobi's vans carry. The "Mobi's own van moves" statistic below
   can estimate it.
 - [ ] **Check the fares-lost figure.** `planning.FARE_CAD` prices each missed
-  rental at C$3, Mobi's pay-per-ride price as written in the code. Confirm the
+  rental at $3 CAD, Mobi's pay-per-ride price as written in the code. Confirm the
   price, and say on the dashboard that members' rides are priced the same.
 - [ ] **E-bike statistics, once there is history.** Needs `feat/service-stats`
   merged first. After a week or two: e-bike availability over the day, the hours

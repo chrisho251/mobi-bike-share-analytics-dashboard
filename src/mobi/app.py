@@ -67,7 +67,7 @@ TRUST_HEADERS = {
     "model_error": "Model error", "difference": "Difference",
 }
 LOSS_HEADERS = {
-    "name": "Station", "area": "Area", "lost_fares": "Money lost (C$)", "empty_hours": "Hours with no bikes",
+    "name": "Station", "area": "Area", "lost_fares": "Money lost (CAD)", "empty_hours": "Hours with no bikes",
     "full_hours": "Hours with no free docks", "pickups_per_hour": "Rentals per hour when it has bikes",
 }
 LOSS_STATIONS_SHOWN = 20
@@ -92,7 +92,7 @@ the baseline without anyone stepping in."""
 LOSS_NOTE = (
     "**How money lost is estimated.** A station's rentals per hour are counted while it has bikes. "
     "Multiplied by the hours it stood empty, that gives the rentals it missed, priced at the "
-    f"C${planning.FARE_CAD:.0f} minimum fare. Snapshots are 10 minutes apart and miss some trips, "
+    f"${planning.FARE_CAD:.0f} CAD minimum fare. Snapshots are 10 minutes apart and miss some trips, "
     "so read the amounts as a lower bound."
 )
 
@@ -182,8 +182,8 @@ def _minutes_ago(timestamp) -> int:
 
 
 def _money(value: float) -> str:
-    """Formats Canadian dollars without cents, e.g. C$1,240."""
-    return f"C${value:,.0f}"
+    """Formats Canadian dollars without cents, e.g. $1,240 CAD."""
+    return f"${value:,.0f} CAD"
 
 
 def filter_area(frame: pd.DataFrame, area: str) -> pd.DataFrame:
