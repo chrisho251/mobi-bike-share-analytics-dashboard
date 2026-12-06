@@ -32,11 +32,11 @@ the result into a list of bike moves.
 - **Scores itself.** One hour after each forecast, the observed count is
   stored next to it, and the dashboard tracks the error per hour, per area and
   per training run.
-- **Suggests van trips.** Stations forecast to drop below 15 % full are topped
+- **Says which bikes to move.** Stations forecast to drop below 15 % full are topped
   up from the nearest stations with spare bikes within 2 km, full stations
   first. Stations forecast over 90 % full are emptied into nearby stations
   with room, so riders can return bikes. Moves from the same station are
-  grouped into trips of up to 20 bikes.
+  grouped into van loads of up to 20 bikes.
 - **Puts a price on empty stations.** Each station's rentals per hour while it
   has bikes, times the hours it stood empty, gives the rentals it missed,
   priced at the C$3 minimum fare. Stations are ranked by money lost, not by
@@ -46,20 +46,25 @@ the result into a list of bike moves.
   tomorrow, which gives a plan in words: which shifts to keep, when to move a
   van to maintenance, which stations to deprioritise.
 - **Shows where bikes go.** Morning and evening maps of the stations that lose
-  and gain bikes on weekdays, on the Plan Ahead tab.
+  and gain bikes on weekdays, under "Plan ahead".
+- **Warns riders about the weather.** For each area of the city, the next
+  hour's forecast becomes a verdict (good to ride, ride with care, avoid
+  riding) with advice for rain, snow, ice, wind, fog and darkness. It reads
+  Open-Meteo directly, so it keeps working if the database is down.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 
 ## Dashboard
 
-Four tabs, from daily operations to technical detail, refreshed every minute.
-An area filter at the top applies to all of them.
+Two parts, one for each audience, and an Admin tab for the technical detail,
+refreshed every minute. An area filter at the top applies to all of them.
 
 | Tab | For | Shows |
 |---|---|---|
-| Today | dispatcher | four headline numbers (stations empty, stations full, fares lost today, van trips next hour); a station map by state; the next five van trips in words; tomorrow's plan from the weather forecast. "All trips and settings" opens the full trip list, the stations at risk and the controls (risk, van capacity, trips available) |
-| Plan Ahead | planner | tomorrow's rain by hour with the riding expected; how rain changes riding in each part of the day; the 20 stations that lost the most fares in 7 days; weekday flow maps and fill level by area and hour |
-| Station | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
+| Bike inventory › Right now | Mobi's operations staff | four headline numbers (stations with no bikes, with no free docks, money lost today, bikes to move next hour); a station map by state; the next five van loads in words; tomorrow's plan from the weather forecast. "Full list of bike moves, and settings" opens every van load, the stations expected to run out and the controls (problem, van capacity, van loads possible) |
+| Bike inventory › Plan ahead | planners | tomorrow's rain by hour with the riding expected; how rain changes riding in each part of the day; the 20 stations that lost the most money in 7 days; weekday flow maps and fill level by area and hour |
+| Bike inventory › One station | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
+| Riding safely | riders | the verdict for the next hour across the city; a card per area with its weather and warnings; a station map coloured by its area's verdict, with bikes and docks free; the next 8 hours; tips before every ride |
 | Admin | data team, operations | status tiles (data age, completeness, stations, weather, model, scoring, database size); data collected per day; stations reporting; forecast accuracy (error versus the baseline over time, predicted versus actual, error per hour and area, training runs, forecast used per station) |
 
 ## Quick start
@@ -176,9 +181,10 @@ into findings and recommendations for Mobi's operations.
 │   ├── features.py        model features: lags, target, calendar, weather
 │   ├── forecast.py        training, next-hour forecasts, correction, scoring
 │   ├── pipeline.py        one collection and forecasting cycle (entry point)
-│   ├── actions.py         rebalancing rules: stations at risk, van trips
+│   ├── actions.py         rebalancing rules: stations at risk, van loads
 │   ├── accuracy.py        summaries of scored forecasts for the dashboard
-│   ├── planning.py        fares lost per station; rain effect and tomorrow's plan
+│   ├── planning.py        money lost per station; rain effect and tomorrow's plan
+│   ├── safety.py          next-hour weather warnings for riders, per area
 │   ├── queries.py         read-only, cached queries behind the dashboard
 │   └── app.py             Gradio dashboard (entry point)
 ├── simulation/            offline network: generator, replay, station list

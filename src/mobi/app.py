@@ -1,14 +1,15 @@
-"""Gradio dashboard for Mobi dispatchers, planners and the team running the pipeline.
+"""Gradio dashboard for Mobi's operations team, riders and the team running the pipeline.
 
-Four tabs, from daily operations to the technical detail:
+Two parts, one per audience, and the technical detail:
 
-* Today      - the dispatcher's screen: stations empty and full now, fares lost
-               today, the next van trips, a station map and tomorrow's plan.
-* Plan Ahead - planners: tomorrow's weather and expected riding, how rain changes
-               riding, the stations that lose the most money, weekday flows.
-* Riding safely - riders: next-hour weather warnings for each area.
-* Station    - one station's bikes and forecasts.
-* Admin      - pipeline health and forecast accuracy.
+* Bike inventory, for Mobi staff:
+  * Right now   - stations with no bikes or no free docks, money lost today,
+                  the bikes to move next, a station map and tomorrow's plan.
+  * Plan ahead  - tomorrow's weather and expected riding, how rain changes
+                  riding, the stations that lose the most money, weekday flows.
+  * One station - one station's bikes and forecasts.
+* Riding safely, for riders: next-hour weather warnings for each area.
+* Admin - pipeline health and forecast accuracy.
 
 Run with: uv run --extra app python -m mobi.app
 """
@@ -36,31 +37,38 @@ logger = logging.getLogger("app")
 REFRESH_SECONDS = 60
 MAX_TRIPS = 25
 DEFAULT_TRIPS = 10
-# Trips listed on the Today screen; the full list is one click away.
+# Van loads listed on the "Right now" screen; the full list is one click away.
 NEXT_TRIPS_SHOWN = 5
 DEFAULT_PERIOD = "Last 7 days"
-ALL_STATIONS = "All"
-EMPTY_NOW = "Empty now"
-FULL_NOW = "Full now"
-AT_RISK = "At risk next hour"
+ALL_STATIONS = "All stations"
+EMPTY_NOW = "No bikes now"
+FULL_NOW = "No free docks now"
+AT_RISK = "Running out within the hour"
 MAP_FILTERS = [ALL_STATIONS, EMPTY_NOW, FULL_NOW, AT_RISK]
-ALL_RISKS = "All risks"
+ALL_RISKS = "Both problems"
+# The action rules' risk labels, in plain words for riders and staff alike.
+RISK_WORDS = {actions.EMPTY_SOON: "Running out of bikes", actions.FULL_SOON: "Running out of docks"}
+REASON_WORDS = {
+    actions.EMPTY_SOON: "Refills a station about to run out of bikes",
+    actions.FULL_SOON: "Frees docks at a station about to fill up",
+}
 HISTORY_WINDOWS = {"Last 24 hours": 24, "Last 3 days": 72, "Last 7 days": 168}
 TRIP_HEADERS = {
-    "trip": "Trip", "pickup": "Pick up at", "bikes": "Bikes", "drop_offs": "Drop off at (bikes)",
-    "farthest_km": "Farthest (km)", "reason": "Fixes",
+    "trip": "Van load", "pickup": "Pick up at", "bikes": "Bikes", "drop_offs": "Drop off at (bikes)",
+    "farthest_km": "Longest drive (km)", "reason": "Why",
 }
 RISK_HEADERS = {
-    "station": "Station", "area": "Area", "bikes_now": "Bikes now", "forecast_bikes": "In 1 hour",
-    "capacity": "Docks", "forecast_full_pct": "Full (%)", "risk": "Risk", "action": "Suggested action",
+    "station": "Station", "area": "Area", "bikes_now": "Bikes now", "forecast_bikes": "Bikes in 1 hour (forecast)",
+    "capacity": "Docks in total", "forecast_full_pct": "How full in 1 hour (%)", "risk": "Problem",
+    "action": "What to do",
 }
 TRUST_HEADERS = {
     "name": "Station", "area": "Area", "forecast_used": "Forecast used", "baseline_error": "Baseline error",
     "model_error": "Model error", "difference": "Difference",
 }
 LOSS_HEADERS = {
-    "name": "Station", "area": "Area", "lost_fares": "Fares lost (C$)", "empty_hours": "Hours empty",
-    "full_hours": "Hours full", "pickups_per_hour": "Rentals per hour when stocked",
+    "name": "Station", "area": "Area", "lost_fares": "Money lost (C$)", "empty_hours": "Hours with no bikes",
+    "full_hours": "Hours with no free docks", "pickups_per_hour": "Rentals per hour when it has bikes",
 }
 LOSS_STATIONS_SHOWN = 20
 FORECAST_LABELS = {"baseline": "Baseline (no change)", "model": "Model", "corrected": "Corrected"}
@@ -82,7 +90,7 @@ One hour later the real count is stored next to each forecast. Those errors deci
 forecast every station uses next, so a station where the model keeps failing goes back to
 the baseline without anyone stepping in."""
 LOSS_NOTE = (
-    "**How fares lost are estimated.** A station's rentals per hour are counted while it has bikes. "
+    "**How money lost is estimated.** A station's rentals per hour are counted while it has bikes. "
     "Multiplied by the hours it stood empty, that gives the rentals it missed, priced at the "
     f"C${planning.FARE_CAD:.0f} minimum fare. Snapshots are 10 minutes apart and miss some trips, "
     "so read the amounts as a lower bound."
@@ -99,12 +107,21 @@ SERIES_COLORS = {"baseline": "#8a99a6", "model": BLUE, "corrected": ORANGE}
 WEATHER_COLORS = {"Dry": YELLOW, "Rain": BLUE}
 # Station states on the map, from no bike to no dock.
 STATE_COLORS = {
-    "Empty": "#d64545",
-    "Nearly empty": "#f2994a",
+    "No bikes": "#d64545",
+    "Few bikes": "#f2994a",
     "OK": "#a7b4bf",
-    "Nearly full": "#7fa7d6",
-    "Full": "#2f5f9e",
+    "Few free docks": "#7fa7d6",
+    "No free docks": "#2f5f9e",
 }
+BIKES_INTRO = (
+    '<div class="mb-intro"><b>For Mobi staff.</b> Which stations have run out of bikes or docks, which will in '
+    "the next hour, and the bikes to move. Mobi's crews move bikes by van, from stations that are filling up "
+    "to stations that are running out.</div>"
+)
+SAFETY_INTRO = (
+    '<div class="mb-intro"><b>For riders.</b> Is it safe to ride in the next hour, and what to watch out for. '
+    "Warnings come from the weather forecast for each area of the city.</div>"
+)
 PERCENT_COLORBAR = {
     "title": {"text": "Full (%)", "side": "right"},
     "tickvals": [0, 25, 50, 75, 100],
@@ -129,7 +146,7 @@ def _style(figure: go.Figure, height: int = 380) -> go.Figure:
     figure.update_layout(
         height=height,
         template="plotly_white",
-        font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 13},
+        font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 15},
         margin={"l": 50, "r": 20, "t": 30, "b": 40},
         legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 1, "xanchor": "right", "title_text": ""},
         hovermode="x unified",
@@ -191,10 +208,10 @@ def station_state(frame: pd.DataFrame) -> pd.Series:
     """
     fill = frame["fill_ratio"].fillna(0.5)
     state = pd.Series("OK", index=frame.index)
-    state[fill <= actions.SHORT_FILL] = "Nearly empty"
-    state[fill >= actions.FULL_FILL] = "Nearly full"
-    state[frame["num_bikes"] == 0] = "Empty"
-    state[frame["num_docks"] == 0] = "Full"
+    state[fill <= actions.SHORT_FILL] = "Few bikes"
+    state[fill >= actions.FULL_FILL] = "Few free docks"
+    state[frame["num_bikes"] == 0] = "No bikes"
+    state[frame["num_docks"] == 0] = "No free docks"
     return state
 
 
@@ -246,7 +263,7 @@ def station_map(frame: pd.DataFrame, show: str = ALL_STATIONS, area: str = ALL_A
         figure = go.Figure(go.Scattermap())
         figure.update_layout(**layout)
         figure.add_annotation(
-            text=f"No station is \"{show.lower()}\" right now", showarrow=False, x=0.5, y=0.95,
+            text=f"No station matches \"{show}\" right now", showarrow=False, x=0.5, y=0.95,
             xref="paper", yref="paper", bgcolor="white", font={"size": 14, "color": INK},
         )
         return figure
@@ -265,11 +282,11 @@ def station_map(frame: pd.DataFrame, show: str = ALL_STATIONS, area: str = ALL_A
         },
         labels={"num_bikes": "Bikes", "num_docks": "Free docks", "pred_corrected": "Bikes in 1 hour", "area": "Area"},
     )
-    figure.update_traces(marker={"size": 12, "opacity": 0.9})
+    figure.update_traces(marker={"size": 13, "opacity": 0.9})
     figure.update_layout(
         **layout,
         legend={"orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)", "title_text": ""},
-        font={"family": "Inter, system-ui, sans-serif", "color": INK},
+        font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 14},
     )
     return figure
 
@@ -317,24 +334,24 @@ def problem_summary(risks: pd.DataFrame, trips: pd.DataFrame, moves: pd.DataFram
         Markdown with the problem, the coverage of the trips and what is left.
     """
     if risks.empty:
-        return f"**Forecast for {target:%H:%M}:** no station in this selection is at risk. No action needed."
+        return f"**By {target:%H:%M}** no station here is expected to run out. Nothing to move."
     counts = risks["risk"].value_counts()
     stuck = int(risks["action"].str.startswith("No ").sum())
     lines = [
-        f"**Forecast for {target:%H:%M}.** **{counts.get(actions.EMPTY_SOON, 0)}** stations will be "
-        f"nearly empty and **{counts.get(actions.FULL_SOON, 0)}** nearly full."
+        f"**By {target:%H:%M}**, **{counts.get(actions.EMPTY_SOON, 0)}** stations are expected to run low on "
+        f"bikes and **{counts.get(actions.FULL_SOON, 0)}** to run out of free docks."
     ]
     if trips.empty:
-        lines.append("No van trip within 2 km can fix these stations.")
+        lines.append(f"No station within {actions.MAX_KM:g} km can give or take the bikes they need.")
     else:
         lines.append(
-            f"The **{len(trips)}** most urgent trips move **{int(trips['bikes'].sum())}** of the "
-            f"**{int(moves['bikes'].sum())}** bikes that should move."
+            f"The **{len(trips)}** most urgent van loads move **{int(trips['bikes'].sum())}** of the "
+            f"**{int(moves['bikes'].sum())}** bikes that need moving."
         )
     if stuck:
         lines.append(
-            f"**{stuck}** stations have no suitable station within {actions.MAX_KM:g} km "
-            "(see the action column): send a van from farther away, or point riders to a neighbouring station."
+            f"**{stuck}** stations have no station within {actions.MAX_KM:g} km to help "
+            "(see \"What to do\"): bring bikes from farther away, or point riders to a station nearby."
         )
     return "\n\n".join(lines)
 
@@ -357,10 +374,14 @@ def header_html(frame: pd.DataFrame, message: str = EMPTY_MESSAGE) -> str:
             f"Data from <b>{_local(latest):%a %d %b, %H:%M}</b> ({_minutes_ago(latest)} min ago) · "
             f"{len(frame)} stations · updates every 10 minutes"
         )
-    badge = '<span class="mb-badge">Simulation</span>' if IS_SIMULATION else ""
+    badges = '<span class="mb-badge">Prototype</span>'
+    if IS_SIMULATION:
+        badges += '<span class="mb-badge mb-badge-sim">Simulated data</span>'
     return (
         '<div class="mb-header"><div class="mb-brand"><span class="mb-logo">🚲</span>'
-        f'<div><div class="mb-title">Mobi dispatch {badge}</div><div class="mb-sub">{fresh}</div></div></div></div>'
+        f'<div><div class="mb-title">Vancouver bike share {badges}</div>'
+        '<div class="mb-tagline">Bikes where riders need them, and safe riding in any weather</div>'
+        f'<div class="mb-sub">{fresh}</div></div></div></div>'
     )
 
 
@@ -412,7 +433,7 @@ def _kpi(label: str, value: str, detail: str, tone: str = "") -> str:
 
 
 def kpi_cards(frame: pd.DataFrame, trips: pd.DataFrame, area: str) -> str:
-    """Builds the four headline numbers of the Today screen.
+    """Builds the four headline numbers of the "Right now" screen.
 
     Args:
         frame: Output of queries.overview(), filtered to the area.
@@ -420,20 +441,28 @@ def kpi_cards(frame: pd.DataFrame, trips: pd.DataFrame, area: str) -> str:
         area: An area name, or ALL_AREAS.
 
     Returns:
-        HTML with stations empty, stations full, fares lost today and van trips.
+        HTML with stations without bikes, without docks, money lost today and bikes to move.
     """
     if frame.empty:
         return f"<p>{EMPTY_MESSAGE}</p>"
     lost = filter_area(queries.losses_today(), area)
     lost_value = _money(lost["lost_fares"].sum()) if not lost.empty else "n/a"
     bikes = int(trips["bikes"].sum()) if not trips.empty else 0
+    loads = f"{len(trips)} van load{'s' if len(trips) != 1 else ''}"
     cards = [
-        _kpi("Empty now", f"{int((frame['num_bikes'] == 0).sum())}", "stations with no bike to rent", "mb-red"),
-        _kpi("Full now", f"{int((frame['num_docks'] == 0).sum())}", "stations with no free dock", "mb-blue"),
-        _kpi("Fares lost today", lost_value, "estimate since midnight, lower bound", "mb-orange"),
-        _kpi("Van trips next hour", f"{len(trips)}", f"moving {bikes} bikes" if bikes else "no move needed"),
+        _kpi("No bikes", f"{int((frame['num_bikes'] == 0).sum())}", "stations where riders can't rent", "mb-red"),
+        _kpi("No free docks", f"{int((frame['num_docks'] == 0).sum())}", "stations where riders can't return",
+             "mb-blue"),
+        _kpi("Money lost today", lost_value, "rentals missed at empty stations since midnight (at least)",
+             "mb-orange"),
+        _kpi("Bikes to move", f"{bikes}", f"in the next hour, {loads}" if bikes else "nothing to move next hour"),
     ]
     return '<div class="mb-kpis">' + "".join(cards) + "</div>"
+
+
+def plain_reason(reason: str) -> str:
+    """Words a trip's reason, e.g. "Empty soon + Full soon", for people outside the team."""
+    return "; ".join(REASON_WORDS.get(part, part) for part in reason.split(" + "))
 
 
 def next_trips_html(trips: pd.DataFrame, shown: int = NEXT_TRIPS_SHOWN) -> str:
@@ -446,19 +475,20 @@ def next_trips_html(trips: pd.DataFrame, shown: int = NEXT_TRIPS_SHOWN) -> str:
     Returns:
         An HTML card.
     """
-    title = '<div class="mb-card-title">Do next</div>'
+    title = '<div class="mb-card-title">Move these bikes next</div>'
     if trips.empty:
-        return f'<div class="mb-card">{title}<p class="mb-muted">No van trip needed in the next hour.</p></div>'
+        return f'<div class="mb-card">{title}<p class="mb-muted">No bikes need moving in the next hour.</p></div>'
     items = []
     for trip in trips.head(shown).itertuples():
         tone = "mb-chip-red" if actions.EMPTY_SOON in trip.reason else "mb-chip-blue"
         items.append(
-            f'<li><div class="mb-trip"><b>{trip.bikes} bike{"s" if trip.bikes != 1 else ""}</b> from <b>{html.escape(trip.pickup)}</b></div>'
+            f'<li><div class="mb-trip">Take <b>{trip.bikes} bike{"s" if trip.bikes != 1 else ""}</b> from '
+            f'<b>{html.escape(trip.pickup)}</b></div>'
             f'<div class="mb-trip-to">to {html.escape(trip.drop_offs)}</div>'
-            f'<span class="mb-chip {tone}">{html.escape(trip.reason)}</span></li>'
+            f'<span class="mb-chip {tone}">{html.escape(plain_reason(trip.reason))}</span></li>'
         )
     more = (
-        f'<p class="mb-muted">{len(trips) - shown} more trips under "All trips and settings".</p>'
+        f'<p class="mb-muted">{len(trips) - shown} more van loads under "Full list of bike moves".</p>'
         if len(trips) > shown
         else ""
     )
@@ -481,7 +511,7 @@ def tomorrow_html() -> str:
     items = "".join(f"<li>{html.escape(line)}</li>" for line in lines)
     note = (
         f"Rain effect measured from {queries.rainy_hours()} rainy hours in the last 14 days. "
-        "See Plan Ahead for the detail."
+        "See Plan ahead for the detail."
     )
     return (
         f'<div class="mb-card mb-plan">{title}<div class="mb-plan-head">{icon} {html.escape(headline)}</div>'
@@ -490,7 +520,7 @@ def tomorrow_html() -> str:
 
 
 def refresh_today(area: str, show: str, risk: str, van_capacity: int, trips_available: int) -> tuple:
-    """Recomputes the Today tab.
+    """Recomputes the "Right now" tab.
 
     Args:
         area: An area name, or ALL_AREAS.
@@ -512,6 +542,10 @@ def refresh_today(area: str, show: str, risk: str, van_capacity: int, trips_avai
         summary = "No forecast yet."
     else:
         summary = problem_summary(risks, trips, moves, _local(frame["target_time"].dropna().iloc[0]))
+    if not trips.empty:
+        trips = trips.assign(reason=trips["reason"].map(plain_reason))
+    if not risks.empty:
+        risks = risks.assign(risk=risks["risk"].map(RISK_WORDS))
     table = _two_decimals(trips.rename(columns=TRIP_HEADERS), [TRIP_HEADERS["farthest_km"]])
     return (
         kpi_cards(local, all_trips, area),
@@ -600,7 +634,7 @@ def loss_table(area: str = ALL_AREAS) -> tuple[str, pd.DataFrame]:
     top = losses.head(LOSS_STATIONS_SHOWN)
     share = top["lost_fares"].sum() / total * 100 if total > 0 else 0
     summary = (
-        f"**About {_money(total)} in fares lost over the last 7 days** "
+        f"**About {_money(total)} lost to missed rentals over the last 7 days** "
         f"({_money(total / 7 * 365)} a year at this rate). The {len(top)} stations below account for "
         f"**{share:.0f} %** of it: fixing them first returns the most money per van hour."
     )
@@ -617,7 +651,7 @@ def loss_table(area: str = ALL_AREAS) -> tuple[str, pd.DataFrame]:
 
 
 def refresh_plan(area: str) -> tuple:
-    """Recomputes the Plan Ahead tab for an area.
+    """Recomputes the "Plan ahead" tab for an area.
 
     Returns:
         Tomorrow's chart, the rain effect chart, the loss summary and table.
@@ -1487,7 +1521,7 @@ def refresh_all() -> tuple:
     """Recomputes the panels without filters.
 
     Returns:
-        The demand patterns of Plan Ahead and the health panels of Admin, in
+        The demand patterns of "Plan ahead" and the health panels of Admin, in
         layout order.
     """
     return (
@@ -1510,6 +1544,7 @@ THEME = gr.themes.Base(
     neutral_hue=gr.themes.colors.slate,
     font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
     radius_size=gr.themes.sizes.radius_lg,
+    text_size=gr.themes.sizes.text_lg,
 ).set(
     body_background_fill="#f4f6f8",
     body_text_color=INK,
@@ -1521,48 +1556,63 @@ THEME = gr.themes.Base(
 )
 
 APP_CSS = f"""
-.gradio-container {{max-width: 1360px !important; margin: auto;}}
+.gradio-container {{max-width: 1400px !important; margin: auto;}}
 /* Gradio sets table cells in a monospace font; use the page font instead. */
-.table-wrap, .table-wrap * {{font-family: var(--font) !important;}}
-.mb-header {{display: flex; justify-content: space-between; align-items: center; padding: 4px 2px 2px;}}
-.mb-brand {{display: flex; gap: 12px; align-items: center;}}
-.mb-logo {{font-size: 30px;}}
-.mb-title {{font-size: 24px; font-weight: 700; color: {INK};}}
-.mb-sub {{font-size: 13px; color: {MUTED};}}
-.mb-badge {{font-size: 12px; font-weight: 600; background: {YELLOW}; color: {INK};
-            border-radius: 999px; padding: 2px 10px; vertical-align: middle; margin-left: 6px;}}
-.mb-kpis {{display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px;}}
-.mb-kpi {{background: white; border-radius: 14px; padding: 16px 18px;
-          box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
-.mb-kpi-label {{font-size: 13px; font-weight: 600; color: {MUTED}; text-transform: uppercase; letter-spacing: .04em;}}
-.mb-kpi-value {{font-size: 36px; font-weight: 700; color: {INK}; line-height: 1.15; margin-top: 4px;}}
-.mb-kpi-detail {{font-size: 13px; color: {MUTED};}}
-.mb-red .mb-kpi-value {{color: {STATE_COLORS["Empty"]};}}
-.mb-blue .mb-kpi-value {{color: {STATE_COLORS["Full"]};}}
+.table-wrap, .table-wrap * {{font-family: var(--font) !important; font-size: 15px;}}
+/* Header band: title, data freshness and the area filter. */
+.mb-top {{background: linear-gradient(120deg, {INK} 0%, #1f4e79 60%, #2f6f9f 100%) !important;
+          border-radius: 20px !important; padding: 18px 22px !important; align-items: center;}}
+.mb-top .block {{background: transparent !important; box-shadow: none !important;}}
+.mb-top .mb-area {{background: white !important; border-radius: 12px !important;}}
+.mb-header {{display: flex; justify-content: space-between; align-items: center;}}
+.mb-brand {{display: flex; gap: 16px; align-items: center;}}
+.mb-logo {{font-size: 44px;}}
+.mb-title {{font-size: 30px; font-weight: 800; color: white; letter-spacing: -.01em;}}
+.mb-tagline {{font-size: 17px; color: #d7e6f3; margin-top: 2px;}}
+.mb-sub {{font-size: 15px; color: #b9cfe2; margin-top: 4px;}}
+.mb-sub b {{color: white;}}
+.mb-badge {{font-size: 13px; font-weight: 700; background: {YELLOW}; color: {INK};
+            border-radius: 999px; padding: 3px 12px; vertical-align: middle; margin-left: 8px;}}
+.mb-badge-sim {{background: #dfe7ee;}}
+/* Tabs: large, so the two parts read as the main choice. */
+button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; padding: 10px 18px !important;}}
+.mb-part > .tab-wrapper button[role="tab"], .mb-subtabs button[role="tab"] {{font-size: 16px !important;}}
+.mb-intro {{font-size: 17px; color: {INK}; background: white; border-radius: 14px; padding: 12px 18px;
+            border-left: 6px solid {ORANGE}; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
+.mb-intro-safety {{border-left-color: #1f8a4c;}}
+.mb-kpis {{display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px;}}
+.mb-kpi {{background: white; border-radius: 16px; padding: 18px 20px;
+          box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08), 0 6px 16px rgba(16, 24, 40, 0.04);}}
+.mb-kpi-label {{font-size: 16px; font-weight: 700; color: {MUTED};}}
+.mb-kpi-value {{font-size: 46px; font-weight: 800; color: {INK}; line-height: 1.1; margin-top: 4px;}}
+.mb-kpi-detail {{font-size: 15px; color: {MUTED};}}
+.mb-red .mb-kpi-value {{color: {STATE_COLORS["No bikes"]};}}
+.mb-blue .mb-kpi-value {{color: {STATE_COLORS["No free docks"]};}}
 .mb-orange .mb-kpi-value {{color: {ORANGE};}}
-.mb-card {{background: white; border-radius: 14px; padding: 16px 18px;
-           box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
-.mb-card + .mb-card {{margin-top: 14px;}}
-.mb-card-title {{font-size: 13px; font-weight: 600; color: {MUTED}; text-transform: uppercase;
-                 letter-spacing: .04em; margin-bottom: 8px;}}
-.mb-trips {{margin: 0; padding-left: 20px;}}
-.mb-trips li {{padding: 8px 0; border-bottom: 1px solid #eef1f4;}}
+.mb-card {{background: white; border-radius: 16px; padding: 18px 20px;
+           box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08), 0 6px 16px rgba(16, 24, 40, 0.04);}}
+.mb-card + .mb-card {{margin-top: 16px;}}
+.mb-card-title {{font-size: 18px; font-weight: 800; color: {INK}; margin-bottom: 8px;}}
+.mb-trips {{margin: 0; padding-left: 22px;}}
+.mb-trips li {{padding: 10px 0; border-bottom: 1px solid #eef1f4;}}
 .mb-trips li:last-child {{border-bottom: none;}}
-.mb-trip {{font-size: 15px; color: {INK};}}
-.mb-trip-to {{font-size: 13px; color: {MUTED}; margin: 2px 0 4px;}}
-.mb-chip {{font-size: 11px; font-weight: 600; border-radius: 999px; padding: 1px 8px;}}
+.mb-trip {{font-size: 18px; color: {INK};}}
+.mb-trip-to {{font-size: 16px; color: {MUTED}; margin: 2px 0 6px;}}
+.mb-chip {{font-size: 14px; font-weight: 600; border-radius: 999px; padding: 3px 10px; display: inline-block;}}
 .mb-chip-red {{background: #fde8e8; color: #a12a2a;}}
 .mb-chip-blue {{background: #e3edf8; color: #24507f;}}
 .mb-plan {{background: #eaf2fa;}}
-.mb-plan-head {{font-size: 17px; font-weight: 700; color: {INK}; margin-bottom: 6px;}}
-.mb-plan-list {{margin: 0; padding-left: 18px; color: {INK}; font-size: 14px;}}
-.mb-plan-list li {{margin: 4px 0;}}
-.mb-muted {{color: {MUTED}; font-size: 13px; margin: 6px 0 0;}}
-.mb-note {{color: {MUTED}; font-size: 12px; margin: 10px 0 0;}}
+.mb-plan-head {{font-size: 20px; font-weight: 700; color: {INK}; margin-bottom: 6px;}}
+.mb-plan-list {{margin: 0; padding-left: 20px; color: {INK}; font-size: 16px;}}
+.mb-plan-list li {{margin: 6px 0;}}
+.mb-muted {{color: {MUTED}; font-size: 16px; margin: 6px 0 0;}}
+.mb-note {{color: {MUTED}; font-size: 14px; margin: 10px 0 0;}}
+.mon-title {{font-size: 15px !important;}}
+.mon-detail, .mon-state {{font-size: 14px !important;}}
 .sf-banner {{border-left: 8px solid var(--level); border-radius: 14px; padding: 16px 20px; background: white;
              box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
 .sf-banner-word {{font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;}}
-.sf-banner-text {{font-size: 22px; font-weight: 600; color: {INK}; margin: 4px 0;}}
+.sf-banner-text {{font-size: 24px; font-weight: 600; color: {INK}; margin: 4px 0;}}
 .sf-banner-sub {{font-size: 14px; color: {MUTED};}}
 .sf-grid {{display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;}}
 .sf-card {{background: white; border-radius: 14px; padding: 14px 16px; border-top: 6px solid var(--level);
@@ -1572,7 +1622,7 @@ APP_CSS = f"""
 .sf-pill {{font-size: 13px; font-weight: 700; border-radius: 999px; padding: 3px 10px; white-space: nowrap;}}
 .sf-sky {{font-size: 16px; color: {INK}; margin-top: 6px;}}
 .sf-stats {{font-size: 14px; color: {MUTED}; margin: 2px 0 6px;}}
-.sf-alerts {{margin: 0; padding-left: 18px; font-size: 15px; color: {INK};}}
+.sf-alerts {{margin: 0; padding-left: 18px; font-size: 16px; color: {INK};}}
 .sf-alerts li {{margin: 4px 0;}}
 .sf-hours {{display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px;}}
 .sf-hour {{border: 1px solid #e6eaee; border-top: 6px solid; border-radius: 12px; padding: 10px; text-align: center;}}
@@ -1604,45 +1654,83 @@ def build_app() -> gr.Blocks:
     # Station names are loaded with the page, so the app starts even when the
     # database cannot be reached; areas come from the configuration.
     areas = [ALL_AREAS, *sorted(config.AREA_ANCHORS)]
-    with gr.Blocks(title="Mobi dispatch") as demo:
+    with gr.Blocks(title="Vancouver bike share") as demo:
         timer = gr.Timer(REFRESH_SECONDS)
-        with gr.Row(equal_height=True):
+        with gr.Row(equal_height=True, elem_classes="mb-top"):
             with gr.Column(scale=4):
                 header = gr.HTML()
-            with gr.Column(scale=1, min_width=220):
-                area = gr.Dropdown(choices=areas, value=ALL_AREAS, label="Area", container=True)
-
-        with gr.Tab("Today") as today_tab:
-            cards = gr.HTML()
-            with gr.Row():
-                with gr.Column(scale=3):
-                    show = gr.Radio(choices=MAP_FILTERS, value=ALL_STATIONS, show_label=False, container=False)
-                    map_plot = gr.Plot(show_label=False)
-                with gr.Column(scale=2):
-                    next_trips = gr.HTML()
-                    tomorrow = gr.HTML()
-            with gr.Accordion("All trips and settings", open=False):
-                with gr.Row():
-                    risk = gr.Dropdown(
-                        choices=[ALL_RISKS, actions.EMPTY_SOON, actions.FULL_SOON], value=ALL_RISKS, label="Risk"
-                    )
-                    van_capacity = gr.Slider(
-                        5, 40, value=actions.VAN_CAPACITY, step=1, label="Bikes a van carries per trip"
-                    )
-                    trips_available = gr.Slider(
-                        1, MAX_TRIPS, value=DEFAULT_TRIPS, step=1, label="Van trips possible this hour"
-                    )
-                actions_summary = gr.Markdown()
-                moves_table = gr.Dataframe(
-                    label="Van trips, most urgent first", interactive=False, wrap=True,
-                    column_widths=["6%", "22%", "7%", "37%", "11%", "17%"],
-                )
-                risk_table = gr.Dataframe(
-                    label="Stations at risk in the next hour, with the suggested action", interactive=False, wrap=True,
-                    column_widths=["17%", "15%", "8%", "8%", "7%", "7%", "10%", "28%"],
+            with gr.Column(scale=1, min_width=240):
+                area = gr.Dropdown(
+                    choices=areas, value=ALL_AREAS, label="Area of the city", container=True, elem_classes="mb-area"
                 )
 
-        with gr.Tab("Riding safely") as safety_tab:
+        with gr.Tab("🚲 Bike inventory · for Mobi staff", elem_classes="mb-part") as bikes_tab:
+            gr.HTML(BIKES_INTRO)
+            with gr.Tabs(elem_classes="mb-subtabs"):
+                with gr.Tab("Right now") as today_tab:
+                    cards = gr.HTML()
+                    with gr.Row():
+                        with gr.Column(scale=3):
+                            show = gr.Radio(choices=MAP_FILTERS, value=ALL_STATIONS, show_label=False, container=False)
+                            map_plot = gr.Plot(show_label=False)
+                        with gr.Column(scale=2):
+                            next_trips = gr.HTML()
+                            tomorrow = gr.HTML()
+                    with gr.Accordion("Full list of bike moves, and settings", open=False):
+                        with gr.Row():
+                            risk = gr.Dropdown(
+                                choices=[(ALL_RISKS, ALL_RISKS), *[(w, r) for r, w in RISK_WORDS.items()]],
+                                value=ALL_RISKS, label="Show",
+                            )
+                            van_capacity = gr.Slider(
+                                5, 40, value=actions.VAN_CAPACITY, step=1, label="Bikes one van carries"
+                            )
+                            trips_available = gr.Slider(
+                                1, MAX_TRIPS, value=DEFAULT_TRIPS, step=1, label="Van loads the crews can do this hour"
+                            )
+                        actions_summary = gr.Markdown()
+                        moves_table = gr.Dataframe(
+                            label="Bike moves, most urgent first", interactive=False, wrap=True,
+                            column_widths=["8%", "22%", "7%", "35%", "11%", "17%"],
+                        )
+                        risk_table = gr.Dataframe(
+                            label="Stations expected to run out in the next hour, and what to do",
+                            interactive=False, wrap=True,
+                            column_widths=["16%", "13%", "7%", "9%", "8%", "9%", "12%", "26%"],
+                        )
+
+                with gr.Tab("Plan ahead") as plan_tab:
+                    with gr.Row():
+                        tomorrow_plot = gr.Plot(label="Tomorrow: rain and expected riding")
+                        rain_plot = gr.Plot(label="How rain changes riding, last 14 days")
+                    loss_summary = gr.Markdown()
+                    loss_frame = gr.Dataframe(label="Where money is lost, last 7 days", interactive=False, wrap=True)
+                    gr.Markdown(LOSS_NOTE)
+                    with gr.Accordion("Weekday patterns: where bikes leave and arrive", open=False) as flows_panel:
+                        gr.Markdown(FLOW_NOTE)
+                        with gr.Row():
+                            morning_plot = gr.Plot(label="Morning, 7:00 to 10:00")
+                            evening_plot = gr.Plot(label="Evening, 16:00 to 19:00")
+                        flow_plot = gr.Plot(label="Net bikes gained per area and weekday hour")
+                        heatmap_plot = gr.Plot(label="How full stations are, by area and hour, last 7 days")
+                        activity_plot = gr.Plot(label="Riding by hour: dry against rainy hours, last 7 days")
+
+                with gr.Tab("One station") as explorer_tab:
+                    gr.Markdown(
+                        "**Can I trust the forecast at this station?** Dots on the line mean the forecast was right."
+                    )
+                    with gr.Row():
+                        picker = gr.Dropdown(choices=[], label="Station")
+                        window = gr.Dropdown(choices=list(HISTORY_WINDOWS), value="Last 24 hours", label="Period")
+                        shown = gr.CheckboxGroup(
+                            choices=list(FORECAST_LABELS.values()), value=[FORECAST_LABELS["corrected"]],
+                            label="Forecasts",
+                        )
+                    station_note = gr.Markdown()
+                    station_plot = gr.Plot(label="Bikes and forecasts")
+
+        with gr.Tab("🦺 Riding safely · for riders", elem_classes="mb-part") as safety_tab:
+            gr.HTML(SAFETY_INTRO.replace('class="mb-intro"', 'class="mb-intro mb-intro-safety"'))
             safety_banner_html = gr.HTML()
             with gr.Row():
                 with gr.Column(scale=3):
@@ -1654,34 +1742,7 @@ def build_app() -> gr.Blocks:
                 gr.HTML(SAFETY_TIPS)
                 gr.Markdown(SAFETY_NOTE)
 
-        with gr.Tab("Plan Ahead") as plan_tab:
-            with gr.Row():
-                tomorrow_plot = gr.Plot(label="Tomorrow: rain and expected riding")
-                rain_plot = gr.Plot(label="How rain changes riding, last 14 days")
-            loss_summary = gr.Markdown()
-            loss_frame = gr.Dataframe(label="Where money is lost, last 7 days", interactive=False, wrap=True)
-            gr.Markdown(LOSS_NOTE)
-            with gr.Accordion("Weekday patterns: where bikes leave and arrive", open=False):
-                gr.Markdown(FLOW_NOTE)
-                with gr.Row():
-                    morning_plot = gr.Plot(label="Morning, 7:00 to 10:00")
-                    evening_plot = gr.Plot(label="Evening, 16:00 to 19:00")
-                flow_plot = gr.Plot(label="Net bikes gained per area and weekday hour")
-                heatmap_plot = gr.Plot(label="Average fill level by area and hour, last 7 days")
-                activity_plot = gr.Plot(label="Riding activity by hour: dry vs rain, last 7 days")
-
-        with gr.Tab("Station") as explorer_tab:
-            gr.Markdown("**Can I trust the forecast at this station?** Dots on the line mean the forecast was right.")
-            with gr.Row():
-                picker = gr.Dropdown(choices=[], label="Station")
-                window = gr.Dropdown(choices=list(HISTORY_WINDOWS), value="Last 24 hours", label="Period")
-                shown = gr.CheckboxGroup(
-                    choices=list(FORECAST_LABELS.values()), value=[FORECAST_LABELS["corrected"]], label="Forecasts"
-                )
-            station_note = gr.Markdown()
-            station_plot = gr.Plot(label="Bikes and forecasts")
-
-        with gr.Tab("Admin") as admin_tab:
+        with gr.Tab("⚙️ Admin") as admin_tab:
             gr.Markdown(
                 "**Is the pipeline healthy?** Green tiles need no action; amber and red "
                 "ones say what to check. Times are Vancouver time."
@@ -1713,7 +1774,7 @@ def build_app() -> gr.Blocks:
         groups = [
             ([], refresh_header, [], [header]),
             (
-                [today_tab], refresh_today, [area, show, risk, van_capacity, trips_available],
+                [bikes_tab, today_tab], refresh_today, [area, show, risk, van_capacity, trips_available],
                 [cards, map_plot, next_trips, tomorrow, actions_summary, moves_table, risk_table],
             ),
             ([safety_tab], refresh_safety, [area], [safety_banner_html, safety_cards, safety_hours, safety_map_plot]),
@@ -1737,7 +1798,8 @@ def build_app() -> gr.Blocks:
                 # Sliders refresh when released, not at every step.
                 event = control.release if isinstance(control, gr.Slider) else control.change
                 event(function, inputs=inputs, outputs=outputs, show_progress="minimal")
-        accuracy_panel.expand(None, js=RESIZE_PLOTS)
+        for panel in (accuracy_panel, flows_panel):
+            panel.expand(None, js=RESIZE_PLOTS)
         period.change(
             lambda value: [gr.update(visible=value == CUSTOM_PERIOD)] * 2, inputs=period, outputs=[start, end]
         )

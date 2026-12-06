@@ -94,14 +94,15 @@ day
 uv run python -m mobi.app
 ```
 
-Open http://localhost:7860. A yellow **Simulation** badge next to the title
+Open http://localhost:7860. A grey **Simulated data** badge next to the title
 confirms the data source. Stop the server with `Ctrl+C`.
 
 | Tab | What to look at |
 |---|---|
-| Today | Headline numbers, the station map by state, the next van trips and tomorrow's plan. Open "All trips and settings" to change the van capacity and the trips available. |
-| Plan Ahead | Tomorrow's rain and expected riding, how rain changes riding, the stations that lose the most fares, and weekday flows. |
-| Station | Pick a station and a period of 1 to 7 days: its bikes with the forecasts made an hour earlier, and which forecast it uses. |
+| Bike inventory › Right now | Headline numbers, the station map by state, the next van loads and tomorrow's plan. Open "Full list of bike moves, and settings" to change the van capacity and the van loads possible. |
+| Bike inventory › Plan ahead | Tomorrow's rain and expected riding, how rain changes riding, the stations that lose the most money, and weekday flows. |
+| Riding safely | The weather warnings for the next hour. They use the real forecast for Vancouver, not simulated weather, and need an internet connection. |
+| Bike inventory › One station | Pick a station and a period of 1 to 7 days: its bikes with the forecasts made an hour earlier, and which forecast it uses. |
 | Admin | Status board (green / amber / red tiles, including database size), data collected per day, stations reporting, and the forecast accuracy panels. |
 
 The simulation stops at the moment it was generated, so "minutes ago" keeps

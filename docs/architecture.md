@@ -98,18 +98,32 @@ seconds. Query results are cached for one pipeline cycle of 10 minutes and
 renewed 90 seconds after each run starts, so the database is read once per
 cycle however many pages are open, while the pipeline's run keeps it awake
 anyway. Refreshing from the database every minute kept Neon awake whenever a
-page was open, which spends the free plan's compute hours. Four tabs go from daily operations to technical detail,
-so a dispatcher sees one screen and the detail stays one click away. An area
-filter above the tabs applies to all of them:
+page was open, which spends the free plan's compute hours.
+
+The page has two parts, one per audience, and an Admin tab. Labels avoid the
+team's jargon ("van loads" and "bikes to move", not "trips" or "rebalancing"),
+because the first readers outside the team did not follow it. An area filter
+above the tabs applies to all of them:
 
 | Tab | Panels | Audience |
 |---|---|---|
-| Today | headline numbers (empty, full, fares lost today, van trips next hour); station map by state (empty, nearly empty, OK, nearly full, full), filterable; next five van trips; tomorrow's plan. "All trips and settings": summary, all van trips, stations at risk. Controls: map filter, risk, van capacity, trips available | dispatcher |
-| Plan Ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by fares lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
-| Station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
+| Bike inventory › Right now | headline numbers (no bikes, no free docks, money lost today, bikes to move next hour); station map by state (no bikes, few bikes, OK, few free docks, no free docks), filterable; next five van loads; tomorrow's plan. "Full list of bike moves, and settings": summary, all van loads, stations expected to run out. Controls: map filter, problem, van capacity, van loads possible | operations staff |
+| Bike inventory › Plan ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by money lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
+| Riding safely | next-hour verdict for the city; per-area weather and warnings; station map coloured by its area's verdict; the next 8 hours; riding tips | riders |
+| Bike inventory › One station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
 | Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
 
-**Fares lost** (`planning.station_losses`). A station's rentals per hour are
+**Riding safely** (`safety.py`). One Open-Meteo request returns the next 12
+hours for the six area anchors. The next 60 minutes overlap two hourly values
+(each describes the hour before its time), and the worse of the two counts.
+Fixed thresholds turn it into warnings: rain from 0.2 mm (heavy from 4 mm),
+any snow (dangerous from 1 cm an hour), ice possible at 1 °C or less, wind
+gusts from 40 km/h (dangerous from 60), fog under 1 km visibility,
+thunderstorms and freezing rain (dangerous), heat from 30 °C, darkness. The
+worst warning sets the area's verdict. The forecast does not go through the
+database: it costs no Neon quota and stays up when the database is down.
+
+**Money lost** (`planning.station_losses`). A station's rentals per hour are
 the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the
 hours it had a bike. Times the hours it stood empty, that gives the rentals it
 missed, priced at the C$3 minimum fare. A snapshot with neither bikes nor docks
@@ -135,13 +149,13 @@ Suggested moves follow these rules, all on the corrected forecast and within
 - A station is full over 90 % full and is emptied toward 70 %. Bikes it still
   has to lose after refilling short stations go to the nearest stations under
   50 % full, up to 50 %.
-- Moves from the same station are grouped into van trips of at most 20 bikes
+- Moves from the same station are grouped into van loads of at most 20 bikes
   (`actions.VAN_CAPACITY`, an assumption to set to the real fleet's).
 
 The at-risk table lists the emptiest short stations first, then the fullest
 full stations.
 
-The Plan Ahead tab also shows bike flows on weekdays over the last 7 days:
+The Plan ahead tab also shows bike flows on weekdays over the last 7 days:
 a morning map, an evening map and net flow by area and hour. A flow is the
 change between two snapshots, so it is a lower bound. Changes of 8 bikes or
 more (`queries.VAN_JUMP`, taken to be vans) and changes across collection gaps
