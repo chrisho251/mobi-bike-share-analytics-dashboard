@@ -123,7 +123,7 @@ weather now and in one hour, and the station's location and area. It is a
 scikit-learn `HistGradientBoostingRegressor` with absolute-error loss: most
 stations do not change within an hour, and a median-predicting model falls
 back to "no change" where it finds no signal. Early stopping sizes the model to
-the data available. The pipeline retrains it once an hour on the last 28 days
+the data available. The pipeline retrains it once a day on the last 28 days
 of snapshots, and reuses the stored model in the runs between.
 
 The corrected forecast is chosen per station from the last 24 hours of scored

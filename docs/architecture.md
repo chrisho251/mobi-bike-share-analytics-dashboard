@@ -31,13 +31,18 @@ stop the next; the run is marked failed unless only weather failed.
    keyed by station and feed timestamp, so repeated runs never duplicate rows.
 2. **Score** (`forecast.fill_actuals`): for forecasts whose target time has
    passed, store the observed bike count (nearest snapshot within 5 minutes).
-3. **Train** (`features.py`, `forecast.train_model`), once an hour: build one
+3. **Train** (`features.py`, `forecast.train_model`), once a day: build one
    feature row per station snapshot of the last 28 days (current bikes,
    30/60-minute lags, local hour and weekday, weather now and in one hour,
    location, area) and fit a gradient-boosted regressor of the change in bikes
    over the next hour. The fitted model is stored in `model_store`; the runs
    in between reuse it and read only the last hour of snapshots, so the cost
-   of a run stays flat as history grows.
+   of a run stays flat as history grows. Training reads the whole 28 days,
+   the largest read of the pipeline: retraining every hour used up Neon's free
+   5 GB of monthly network transfer by 30 November, so it runs once a day. The
+   stored model is compressed (about 70 KB instead of 900 KB), because every
+   run reads it, and the per-station errors that choose the corrected forecast
+   are averaged in the database.
 4. **Forecast and correct** (`forecast.predict_next_hour`): log three
    forecasts per station.
 5. **Prune** (`pipeline.prune_history`): delete snapshots older than 30 days
@@ -89,8 +94,11 @@ pipeline refuses to write live snapshots into the simulation database.
 ## 4. Dashboard
 
 A Gradio app (`mobi.app`) reads the database only and refreshes every 60
-seconds. Query results are cached for 30 seconds (live data) to 10 minutes
-(seven-day analyses). Four tabs go from daily operations to technical detail,
+seconds. Query results are cached for one pipeline cycle of 10 minutes and
+renewed 90 seconds after each run starts, so the database is read once per
+cycle however many pages are open, while the pipeline's run keeps it awake
+anyway. Refreshing from the database every minute kept Neon awake whenever a
+page was open, which spends the free plan's compute hours. Four tabs go from daily operations to technical detail,
 so a dispatcher sees one screen and the detail stays one click away. An area
 filter above the tabs applies to all of them:
 

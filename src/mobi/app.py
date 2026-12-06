@@ -21,7 +21,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from mobi import accuracy, actions, config, features, planning, queries
+from mobi import accuracy, actions, config, forecast, planning, queries
 from mobi.accuracy import ALL_AREAS, CUSTOM_PERIOD, PERIODS
 from mobi.ingest import utcnow
 from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
@@ -68,7 +68,7 @@ CORRECTION_NOTE = """**How the forecast corrects itself.** Every 10 minutes, thr
 one hour ahead are stored for every station:
 
 1. The **baseline** says nothing will change. It is hard to beat, because most stations do not change in an hour.
-2. The **model** (gradient-boosted trees) is retrained every hour on the newest data.
+2. The **model** (gradient-boosted trees) is retrained once a day on the last 4 weeks of data.
 3. The **corrected** forecast uses the model only at stations where it beat the baseline over the last 24 hours.
 
 One hour later the real count is stored next to each forecast. Those errors decide which
@@ -824,7 +824,7 @@ def station_chart(
         A tuple (Markdown on which forecast this station uses, line-and-marker
         chart). The chart is None if the station is unknown.
     """
-    info = features.load_stations()
+    info = queries.station_list()
     match = info[info["name"] == station_name]
     if match.empty:
         return "", None
@@ -1156,12 +1156,13 @@ def monitoring_cards() -> str:
     else:
         gain = (1 - status["last_model_mae"] / status["last_baseline_mae"]) * 100
         run_age = _minutes_ago(status["last_model_run"])
-        state = "bad" if run_age > 120 else ("ok" if gain >= -2 else "warn")
+        due = forecast.RETRAIN_EVERY.total_seconds() / 60
+        state = "bad" if run_age > due + 120 else ("ok" if gain >= -2 else "warn")
         cards.append(
             _card(
                 "Model error vs baseline", f"{gain:+.1f}%",
                 f"Held-out error {status['last_model_mae']:.2f} vs {status['last_baseline_mae']:.2f} "
-                f"bikes (negative = worse); trained {run_age} min ago",
+                f"bikes (negative = worse); trained {run_age / 60:.0f} h ago, retrained daily",
                 state,
             )
         )
@@ -1261,7 +1262,7 @@ def refresh_all() -> tuple:
 
 def station_choices(area: str, current: str | None):
     """Limits the station dropdown to an area, keeping the choice if it is there."""
-    names = sorted(filter_area(features.load_stations(), area)["name"].tolist())
+    names = sorted(filter_area(queries.station_list(), area)["name"].tolist())
     return gr.update(choices=names, value=current if current in names else (names[0] if names else None))
 
 
@@ -1339,7 +1340,7 @@ def build_app() -> gr.Blocks:
     Returns:
         The Gradio app, ready to launch.
     """
-    stations = features.load_stations()
+    stations = queries.station_list()
     names = sorted(stations["name"].tolist())
     areas = [ALL_AREAS, *sorted(stations["area"].dropna().unique())]
     with gr.Blocks(title="Mobi dispatch") as demo:
