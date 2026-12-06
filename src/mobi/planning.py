@@ -174,14 +174,15 @@ def expected_riding(hours: pd.DataFrame, effects: pd.DataFrame) -> pd.Series:
 
     Returns:
         A series indexed by hour: 100 in dry hours and at night, 100 plus the
-        measured change in rainy hours.
+        measured change in rainy hours. A measured rise is shown as 100: the
+        plan never adds staff for rain on a few rainy hours.
     """
     change = effects.set_index("window")["change"]
     values = []
     for hour, rain in zip(hours["hour"], hours["rain"]):
         window = window_of(hour)
         effect = change.get(window) if window else None
-        values.append(100 + effect if rain and effect is not None and pd.notna(effect) else 100.0)
+        values.append(100 + min(effect, 0) if rain and effect is not None and pd.notna(effect) else 100.0)
     return pd.Series(values, index=hours["hour"], dtype=float)
 
 
@@ -201,7 +202,8 @@ def tomorrow_plan(hours: pd.DataFrame, effects: pd.DataFrame, day: pd.Timestamp)
     if hours.empty:
         return f"{label}: no forecast yet", ["The weather forecast is fetched every hour; check back later."]
     change = effects.set_index("window")["change"]
-    rainy = hours[hours["rain"]]
+    # Rain at night, outside every window, changes no shift.
+    rainy = hours[hours["rain"] & hours["hour"].map(lambda h: window_of(h) is not None)]
     wet = {}
     for window, (start, end) in WINDOWS.items():
         in_window = rainy[(rainy["hour"] >= start) & (rainy["hour"] < end)]

@@ -114,3 +114,11 @@ def test_out_of_service_snapshots_are_neither_empty_nor_full():
 
     assert row["empty_hours"] == pytest.approx(1 / 6)
     assert row["full_hours"] == 0
+
+
+def test_night_rain_is_left_out_of_the_plan():
+    effects = planning.rain_effects(_activity(0.6))
+    hours = planning.day_weather(_forecast([1, 2, 3]), pd.Timestamp("2026-11-04"), TZ)
+    headline, _ = planning.tomorrow_plan(hours, effects, pd.Timestamp("2026-11-04"))
+
+    assert headline.endswith("dry")

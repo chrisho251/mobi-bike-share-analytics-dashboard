@@ -406,7 +406,7 @@ def next_trips_html(trips: pd.DataFrame, shown: int = NEXT_TRIPS_SHOWN) -> str:
     for trip in trips.head(shown).itertuples():
         tone = "mb-chip-red" if actions.EMPTY_SOON in trip.reason else "mb-chip-blue"
         items.append(
-            f'<li><div class="mb-trip"><b>{trip.bikes} bikes</b> from <b>{html.escape(trip.pickup)}</b></div>'
+            f'<li><div class="mb-trip"><b>{trip.bikes} bike{"s" if trip.bikes != 1 else ""}</b> from <b>{html.escape(trip.pickup)}</b></div>'
             f'<div class="mb-trip-to">to {html.escape(trip.drop_offs)}</div>'
             f'<span class="mb-chip {tone}">{html.escape(trip.reason)}</span></li>'
         )
