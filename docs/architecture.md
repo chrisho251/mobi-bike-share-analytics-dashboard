@@ -114,7 +114,7 @@ above the tabs applies to all of them:
 | Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
 
 **Riding safely** (`safety.py`). One Open-Meteo request returns the next 12
-hours for the six area anchors. The next 60 minutes overlap two hourly values
+hours for the seven area anchors. The next 60 minutes overlap two hourly values
 (each describes the hour before its time), and the worse of the two counts.
 Fixed thresholds turn it into warnings: rain from 0.2 mm (heavy from 4 mm),
 any snow (dangerous from 1 cm an hour), ice possible at 1 °C or less, wind

@@ -197,3 +197,6 @@ old rows are deleted automatically. Of 1,009 pipeline runs up to 29 November,
 - Flows from 10-minute snapshots understate real movement.
 - The van capacity of 20 bikes and the 2 km search radius are assumptions to
   replace with Mobi's real fleet and service rules.
+- The analysis predates the UBC area. Campus stations, such as Pharmaceutical
+  Sciences, are counted under Kitsilano here; the dashboard now lists them
+  under UBC.

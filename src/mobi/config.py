@@ -26,6 +26,9 @@ AREA_ANCHORS = {
     "Kitsilano": (49.2680, -123.1600),
     "Fairview & Mount Pleasant": (49.2630, -123.1100),
     "East Van": (49.2720, -123.0700),
+    # Added last so the codes of the areas above stay the same for the model.
+    # Without it, campus stations 6 km west of Kitsilano were labelled Kitsilano.
+    "UBC": (49.2650, -123.2460),
 }
 
 # Without DATABASE_URL the project runs on the simulated network, so anyone can
