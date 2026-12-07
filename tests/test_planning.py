@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from mobi import planning, queries
+from mobi import features, planning, queries
 
 TZ = "America/Vancouver"
 
@@ -122,3 +122,28 @@ def test_night_rain_is_left_out_of_the_plan():
     headline, _ = planning.tomorrow_plan(hours, effects, pd.Timestamp("2026-11-04"))
 
     assert headline.endswith("dry")
+
+
+def _raw_status() -> pd.DataFrame:
+    """Every snapshot with area and local hour, read row by row as a reference."""
+    frame = features.load_status().merge(features.load_stations()[["station_id", "area", "capacity"]], on="station_id")
+    frame["local_hour"] = queries.to_local(frame["snapshot_time"]).dt.hour
+    return frame
+
+
+def test_database_aggregates_match_a_row_by_row_computation(network):
+    raw = _raw_status()
+
+    fill = queries.fill_by_area_hour.__wrapped__(7)
+    expected = (raw["num_bikes"] / raw["capacity"] * 100).groupby([raw["area"], raw["local_hour"]]).mean().unstack()
+    pd.testing.assert_frame_equal(fill, expected, check_names=False, check_dtype=False)
+
+    activity = queries.activity_by_hour.__wrapped__(7)
+    raw = raw.sort_values(["station_id", "snapshot_time"])
+    raw["change"] = raw.groupby("station_id")["num_bikes"].diff().abs()
+    expected = raw.dropna(subset=["change"]).groupby("local_hour")["change"].mean()
+    # The fixture's weather is dry, so every hour is a dry hour.
+    assert set(activity["weather"]) == {"Dry"}
+    pd.testing.assert_series_equal(
+        activity.set_index("local_hour")["activity"], expected, check_names=False, check_index_type=False
+    )

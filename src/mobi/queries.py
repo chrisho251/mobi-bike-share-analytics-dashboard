@@ -242,17 +242,10 @@ def model_history(limit: int = 2000) -> pd.DataFrame:
     return runs.iloc[::-1]
 
 
-def _recent_status(days: int) -> pd.DataFrame:
-    """Reads snapshots of the last `days` days with each station's area and capacity."""
-    since = _since(24 * days)
-    if since is None:
-        return pd.DataFrame()
-    status = features.load_status(since=since)
-    stations = features.load_stations()[["station_id", "area", "capacity"]]
-    frame = status.merge(stations, on="station_id")
-    local = to_local(frame["snapshot_time"])
-    frame["local_hour"] = local.dt.hour
-    frame["weekend"] = local.dt.day_of_week >= 5
+def _per_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
+    """Parses snapshot_time (naive UTC) of an aggregate and adds local_hour."""
+    frame["snapshot_time"] = pd.to_datetime(frame["snapshot_time"])
+    frame["local_hour"] = to_local(frame["snapshot_time"]).dt.hour
     return frame
 
 
@@ -260,17 +253,34 @@ def _recent_status(days: int) -> pd.DataFrame:
 def fill_by_area_hour(days: int = 7) -> pd.DataFrame:
     """Returns the average fill level by area and local hour of day.
 
+    The database sums fill levels per area and snapshot, so only one row per
+    area and snapshot reaches Python, not one per station.
+
     Args:
         days: How many days of history to average.
 
     Returns:
         A frame indexed by area with one column per hour (0-23), values in %.
     """
-    frame = _recent_status(days)
+    since = _since(24 * days)
+    if since is None:
+        return pd.DataFrame()
+    c, s = station_status.c, stations.c
+    frame = features.read_query(
+        select(
+            s.area,
+            c.snapshot_time,
+            func.sum(c.num_bikes * 1.0 / func.nullif(s.capacity, 0)).label("fill"),
+            func.count(s.capacity).label("n"),
+        )
+        .join(stations, stations.c.station_id == c.station_id)
+        .where(c.snapshot_time >= since, s.capacity > 0)
+        .group_by(s.area, c.snapshot_time)
+    )
     if frame.empty:
         return frame
-    frame["fill"] = frame["num_bikes"] / frame["capacity"] * 100
-    return frame.pivot_table(index="area", columns="local_hour", values="fill", aggfunc="mean")
+    totals = _per_snapshot(frame).groupby(["area", "local_hour"])[["fill", "n"]].sum()
+    return (totals["fill"] / totals["n"] * 100).unstack("local_hour")
 
 
 @ttl_cache(600)
@@ -279,6 +289,8 @@ def activity_by_hour(days: int = 7) -> pd.DataFrame:
 
     Activity is the average absolute change in bikes per station between
     consecutive snapshots, a proxy for trips since the feed has no trip data.
+    The database sums the changes per snapshot, so Python gets one row per
+    snapshot, not one per station.
 
     Args:
         days: How many days of history to use.
@@ -286,22 +298,33 @@ def activity_by_hour(days: int = 7) -> pd.DataFrame:
     Returns:
         Columns local_hour, weather ("Dry" or "Rain") and activity.
     """
-    frame = _recent_status(days)
+    since = _since(24 * days)
+    if since is None:
+        return pd.DataFrame()
+    c = station_status.c
+    steps = (
+        select(
+            c.snapshot_time,
+            func.abs(c.num_bikes - func.lag(c.num_bikes).over(partition_by=c.station_id, order_by=c.snapshot_time))
+            .label("change"),
+        )
+        .where(c.snapshot_time >= since)
+        .subquery()
+    )
+    frame = features.read_query(
+        select(steps.c.snapshot_time, func.sum(steps.c.change).label("total"), func.count(steps.c.change).label("n"))
+        .group_by(steps.c.snapshot_time)
+    )
+    frame = frame[frame["n"] > 0]
     if frame.empty:
-        return frame
-    frame = frame.sort_values(["station_id", "snapshot_time"])
-    frame["change"] = frame.groupby("station_id")["num_bikes"].diff().abs()
+        return pd.DataFrame(columns=["local_hour", "weather", "activity"])
+    frame = _per_snapshot(frame)
     frame["hour"] = frame["snapshot_time"].dt.floor("h")
     rain = features.load_weather()[["time", "precipitation"]].rename(columns={"time": "hour"})
-    frame = frame.merge(rain, on="hour", how="left")
+    frame = features._to_ns(frame, ["hour"]).merge(features._to_ns(rain, ["hour"]), on="hour", how="left")
     frame["weather"] = (frame["precipitation"] > 0).map({True: "Rain", False: "Dry"})
-    return (
-        frame.dropna(subset=["change"])
-        .groupby(["local_hour", "weather"])["change"]
-        .mean()
-        .rename("activity")
-        .reset_index()
-    )
+    totals = frame.groupby(["local_hour", "weather"])[["total", "n"]].sum()
+    return (totals["total"] / totals["n"]).rename("activity").reset_index()
 
 
 # A change this large between two snapshots is taken to be a rebalancing van.
@@ -404,9 +427,39 @@ def _availability(since) -> pd.DataFrame:
     )
 
 
+def _state_counts(since) -> pd.DataFrame:
+    """Counts each station's empty, full and available snapshots in the database.
+
+    Returns:
+        Columns station_id and planning.STATE_COLUMNS, as
+        planning.losses_from_counts expects.
+    """
+    c = station_status.c
+    counted = {
+        "empty": (c.num_bikes == 0) & (c.num_docks > 0),
+        "full": (c.num_docks == 0) & (c.num_bikes > 0),
+        "available": c.num_bikes > 0,
+    }
+    return features.read_query(
+        select(c.station_id, *(func.sum(case((test, 1), else_=0)).label(name) for name, test in counted.items()))
+        .where(c.snapshot_time >= since)
+        .group_by(c.station_id)
+    )
+
+
+def _step_since(since) -> float:
+    """Returns the usual hours between snapshots since a naive UTC time."""
+    c = station_status.c
+    times = features.read_query(select(c.snapshot_time).where(c.snapshot_time >= since).distinct())
+    return planning.step_hours(times["snapshot_time"])
+
+
 @ttl_cache(600)
 def station_losses(days: int = 7) -> pd.DataFrame:
     """Estimates the rentals and fares each station lost while empty.
+
+    Snapshots are counted in the database, so memory does not grow with the
+    number of snapshots in the window.
 
     Args:
         days: How many days of history to use.
@@ -418,10 +471,12 @@ def station_losses(days: int = 7) -> pd.DataFrame:
     since = _since(24 * days)
     if since is None:
         return pd.DataFrame()
-    status = _availability(since)
     changes = _changes(since)
-    riders = rider_flows(changes) if not changes.empty else pd.DataFrame(columns=["station_id", "change"])
-    table = planning.station_losses(status, riders, planning.step_hours(status["snapshot_time"]))
+    riders = rider_flows(changes)[["station_id", "change"]] if not changes.empty else pd.DataFrame(
+        columns=["station_id", "change"]
+    )
+    del changes
+    table = planning.losses_from_counts(_state_counts(since), riders, _step_since(since))
     names = features.load_stations()[["station_id", "name", "area"]]
     return table.merge(names, on="station_id")
 

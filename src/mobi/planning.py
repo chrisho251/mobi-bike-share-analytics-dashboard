@@ -72,15 +72,40 @@ def station_losses(status: pd.DataFrame, rider_changes: pd.DataFrame, step: floa
         lost_rentals and lost_fares, largest lost_fares first.
     """
     if status.empty:
-        return pd.DataFrame(
-            columns=["station_id", "empty_hours", "full_hours", "pickups_per_hour", "lost_rentals", "lost_fares"]
-        )
+        return losses_from_counts(pd.DataFrame(columns=["station_id", *STATE_COLUMNS]), rider_changes, step)
     states = status.assign(
         empty=(status["num_bikes"] == 0) & (status["num_docks"] > 0),
         full=(status["num_docks"] == 0) & (status["num_bikes"] > 0),
         available=status["num_bikes"] > 0,
     )
-    table = states.groupby("station_id")[["empty", "full", "available"]].sum() * step
+    counts = states.groupby("station_id")[list(STATE_COLUMNS)].sum().reset_index()
+    return losses_from_counts(counts, rider_changes, step)
+
+
+# Snapshot counts per station that losses_from_counts expects.
+STATE_COLUMNS = ("empty", "full", "available")
+
+
+def losses_from_counts(counts: pd.DataFrame, rider_changes: pd.DataFrame, step: float) -> pd.DataFrame:
+    """Estimates lost rentals and fares from per-station snapshot counts.
+
+    The same estimate as station_losses, for callers that count snapshots in
+    the database instead of reading every one.
+
+    Args:
+        counts: One row per station with station_id and the number of
+            snapshots that were empty, full and available (with a bike).
+        rider_changes: As in station_losses.
+        step: Hours between snapshots.
+
+    Returns:
+        As station_losses.
+    """
+    if counts.empty:
+        return pd.DataFrame(
+            columns=["station_id", "empty_hours", "full_hours", "pickups_per_hour", "lost_rentals", "lost_fares"]
+        )
+    table = counts.set_index("station_id")[list(STATE_COLUMNS)].astype(float) * step
     pickups = (-rider_changes["change"].clip(upper=0)).groupby(rider_changes["station_id"]).sum()
     table["pickups_per_hour"] = (pickups.reindex(table.index).fillna(0) / table["available"]).where(
         table["available"] > 0, 0.0
