@@ -16,6 +16,7 @@ Run with: uv run --extra app python -m mobi.app
 
 import html
 import logging
+import math
 import os
 from functools import wraps
 
@@ -41,9 +42,9 @@ DEFAULT_TRIPS = 10
 NEXT_TRIPS_SHOWN = 5
 DEFAULT_PERIOD = "Last 7 days"
 ALL_STATIONS = "All stations"
-EMPTY_NOW = "No bikes now"
-FULL_NOW = "No free docks now"
-AT_RISK = "Running out within the hour"
+EMPTY_NOW = "No bikes"
+FULL_NOW = "No free docks"
+AT_RISK = "Running out soon"
 MAP_FILTERS = [ALL_STATIONS, EMPTY_NOW, FULL_NOW, AT_RISK]
 ALL_RISKS = "Both problems"
 # The action rules' risk labels, in plain words for riders and staff alike.
@@ -51,6 +52,11 @@ RISK_WORDS = {actions.EMPTY_SOON: "Running out of bikes", actions.FULL_SOON: "Ru
 REASON_WORDS = {
     actions.EMPTY_SOON: "Refills a station about to run out of bikes",
     actions.FULL_SOON: "Frees docks at a station about to fill up",
+}
+# Short words and colour of each reason, shown as chips under a van trip.
+REASON_CHIPS = {
+    actions.EMPTY_SOON: ("Refills an emptying station", "mb-chip-red"),
+    actions.FULL_SOON: ("Frees a filling station", "mb-chip-blue"),
 }
 HISTORY_WINDOWS = {"Last 24 hours": 24, "Last 3 days": 72, "Last 7 days": 168}
 TRIP_HEADERS = {
@@ -147,7 +153,7 @@ def _style(figure: go.Figure, height: int = 380) -> go.Figure:
         height=height,
         template="plotly_white",
         font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 15},
-        margin={"l": 50, "r": 20, "t": 30, "b": 40},
+        margin={"l": 60, "r": 20, "t": 56, "b": 40},
         legend={"orientation": "h", "y": 1.02, "yanchor": "bottom", "x": 1, "xanchor": "right", "title_text": ""},
         hovermode="x unified",
     )
@@ -235,11 +241,29 @@ def filter_stations(frame: pd.DataFrame, show: str) -> pd.DataFrame:
     return frame
 
 
-def map_view(frame: pd.DataFrame, area: str) -> dict:
-    """Returns the map centre and zoom for an area."""
-    if area == ALL_AREAS:
-        return {"center": {"lat": config.VANCOUVER_LAT - 0.008, "lon": config.VANCOUVER_LON - 0.018}, "zoom": 12.1}
-    return {"center": {"lat": frame["lat"].mean(), "lon": frame["lon"].mean()}, "zoom": 12.6}
+def map_view(frame: pd.DataFrame, area: str, width: int = 720, height: int = 480) -> dict:
+    """Returns a map centre and zoom that fit every station of the frame.
+
+    Args:
+        frame: Stations with lat and lon.
+        area: The area shown; kept for callers, the extent decides the view.
+        width: Approximate width of the map in pixels.
+        height: Height of the map in pixels.
+
+    Returns:
+        A dict with center and zoom for a Plotly map layout.
+    """
+    if frame.empty:
+        return {"center": {"lat": config.VANCOUVER_LAT, "lon": config.VANCOUVER_LON}, "zoom": 12}
+    lat0, lat1 = frame["lat"].min(), frame["lat"].max()
+    lon0, lon1 = frame["lon"].min(), frame["lon"].max()
+    # Web Mercator as MapLibre draws it: at zoom 0 a 512 px tile spans 360
+    # degrees of longitude; latitude spans shrink by cos(latitude). 5 %
+    # padding on each side.
+    lon_span = max(lon1 - lon0, 0.005) * 1.1
+    lat_span = max(lat1 - lat0, 0.005) * 1.1 / math.cos(math.radians((lat0 + lat1) / 2))
+    zoom = min(math.log2(360 * width / (512 * lon_span)), math.log2(360 * height / (512 * lat_span)), 14.0)
+    return {"center": {"lat": (lat0 + lat1) / 2, "lon": (lon0 + lon1) / 2}, "zoom": float(zoom)}
 
 
 def station_map(frame: pd.DataFrame, show: str = ALL_STATIONS, area: str = ALL_AREAS) -> go.Figure | None:
@@ -257,7 +281,7 @@ def station_map(frame: pd.DataFrame, show: str = ALL_STATIONS, area: str = ALL_A
         return None
     view = map_view(frame, area)
     frame = filter_stations(frame, show)
-    layout = {"height": 520, "margin": {"l": 0, "r": 0, "t": 0, "b": 0}, "map": {"style": "carto-positron", **view}}
+    layout = {"height": 480, "margin": {"l": 0, "r": 0, "t": 0, "b": 0}, "map": {"style": "carto-positron", **view}}
     if frame.empty:
         # An empty frame has nothing to colour: keep the bare map with a note.
         figure = go.Figure(go.Scattermap())
@@ -480,12 +504,16 @@ def next_trips_html(trips: pd.DataFrame, shown: int = NEXT_TRIPS_SHOWN) -> str:
         return f'<div class="mb-card">{title}<p class="mb-muted">No bikes need moving in the next hour.</p></div>'
     items = []
     for trip in trips.head(shown).itertuples():
-        tone = "mb-chip-red" if actions.EMPTY_SOON in trip.reason else "mb-chip-blue"
+        chips = "".join(
+            f'<span class="mb-chip {REASON_CHIPS[part][1]}">{REASON_CHIPS[part][0]}</span>'
+            for part in trip.reason.split(" + ")
+            if part in REASON_CHIPS
+        )
         items.append(
             f'<li><div class="mb-trip">Take <b>{trip.bikes} bike{"s" if trip.bikes != 1 else ""}</b> from '
             f'<b>{html.escape(trip.pickup)}</b></div>'
             f'<div class="mb-trip-to">to {html.escape(trip.drop_offs)}</div>'
-            f'<span class="mb-chip {tone}">{html.escape(plain_reason(trip.reason))}</span></li>'
+            f'<div class="mb-chips">{chips}</div></li>'
         )
     more = (
         f'<p class="mb-muted">{len(trips) - shown} more van loads under "Full list of bike moves".</p>'
@@ -679,7 +707,7 @@ SAFETY_TIPS = """<div class="mb-card"><div class="mb-card-title">Before every ri
 <li>Never ride with headphones in both ears or a phone in your hand.</li>
 </ul></div>"""
 SAFETY_NOTE = (
-    "Weather from Open-Meteo, forecast for each of the six areas and refreshed every 10 minutes. "
+    f"Weather from Open-Meteo, forecast for each of the {len(config.AREA_ANCHORS)} areas and refreshed every 10 minutes. "
     "Every station shows its area's forecast: weather models work on a grid of about 2.5 km, "
     "so nearby stations share one anyway."
 )
@@ -732,33 +760,53 @@ def safety_banner(outlook: pd.DataFrame) -> str:
 
 
 def area_cards(outlook: pd.DataFrame, area: str) -> str:
-    """Builds one card per area with its weather and warnings for the next hour.
+    """Builds a compact table of the areas and one list of what to watch for.
+
+    Areas usually share their weather, so each warning is written once, with
+    the areas it applies to when not all of them, instead of once per area.
 
     Args:
         outlook: Output of safety.area_outlook.
         area: An area name, or ALL_AREAS.
 
     Returns:
-        HTML cards, worst level first.
+        HTML with the area table (worst level first) and the warnings.
     """
     outlook = filter_area(outlook, area)
     if outlook.empty:
         return ""
     order = outlook["level"].map(safety.LEVELS.index)
-    cards = []
-    for row in outlook.assign(order=order).sort_values(["order", "area"], ascending=[False, True]).itertuples():
-        items = "".join(
-            f'<li><b>{alert.icon} {html.escape(alert.title)}.</b> {html.escape(alert.advice)}</li>'
-            for alert in row.alerts
-        )
-        cards.append(
-            f'<div class="sf-card" style="--level:{LEVEL_STYLE[row.level]["color"]}">'
-            f'<div class="sf-card-head"><span class="sf-area">{html.escape(row.area)}</span>{_level_word(row.level)}</div>'
-            f'<div class="sf-sky">{row.sky} · {row.temperature:.0f} °C, feels like {row.feels_like:.0f} °C</div>'
-            f'<div class="sf-stats">Rain {row.precipitation:.1f} mm · Wind {row.wind:.0f} km/h, '
-            f'gusts {row.gusts:.0f} km/h</div><ul class="sf-alerts">{items}</ul></div>'
-        )
-    return '<div class="sf-grid">' + "".join(cards) + "</div>"
+    outlook = outlook.assign(order=order).sort_values(["order", "area"], ascending=[False, True])
+    rows = "".join(
+        f'<tr><td class="sf-area">{html.escape(row.area)}</td>'
+        f'<td>{row.sky} · {row.temperature:.0f} °C <span class="mb-muted">(feels {row.feels_like:.0f})</span></td>'
+        f'<td class="sf-num">{row.precipitation:.1f} mm</td><td class="sf-num">{row.gusts:.0f} km/h</td>'
+        f'<td>{_level_word(row.level)}</td></tr>'
+        for row in outlook.itertuples()
+    )
+    table = (
+        '<div class="mb-card"><div class="mb-card-title">Each area, next hour</div>'
+        '<table class="sf-table"><thead><tr><th>Area</th><th>Weather</th><th class="sf-num">Rain</th>'
+        f'<th class="sf-num">Gusts</th><th>Verdict</th></tr></thead><tbody>{rows}</tbody></table></div>'
+    )
+    # Each warning once, worst first, with the areas it applies to.
+    warnings: dict[str, tuple] = {}
+    for row in outlook.itertuples():
+        for alert in row.alerts:
+            _, places = warnings.setdefault(alert.title, (alert, []))
+            places.append(row.area)
+    everywhere = len(outlook)
+    items = "".join(
+        f'<li><b>{alert.icon} {html.escape(alert.title)}.</b> {html.escape(alert.advice)}'
+        + ("" if len(places) == everywhere else f' <span class="mb-muted">({html.escape(", ".join(places))})</span>')
+        + "</li>"
+        for alert, places in sorted(warnings.values(), key=lambda w: -safety.LEVELS.index(w[0].level))
+    )
+    watch = (
+        f'<div class="mb-card"><div class="mb-card-title">What to watch for</div><ul class="sf-alerts">{items}</ul></div>'
+        if items else ""
+    )
+    return f'<div class="sf-stack">{table}{watch}</div>'
 
 
 def hours_strip(weather: pd.DataFrame, area: str) -> str:
@@ -831,7 +879,7 @@ def safety_map(outlook: pd.DataFrame, area: str) -> go.Figure | None:
     figure.update_traces(marker={"size": 12, "opacity": 0.9})
     figure.update_layout(
         height=460, margin={"l": 0, "r": 0, "t": 0, "b": 0},
-        map={"style": "carto-positron", **map_view(frame, area)},
+        map={"style": "carto-positron", **map_view(frame, area, width=540, height=460)},
         legend={"orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)", "title_text": ""},
         font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 14},
     )
@@ -1442,7 +1490,7 @@ def monitoring_cards() -> str:
     overdue = int(status["overdue_forecasts"])
     cards.append(
         _card("Forecasts awaiting a score", f"{overdue}",
-              "Due more than 15 min ago, no actual yet", _state(overdue, 0, 261, higher_is_better=False))
+              "Due over 15 min ago with a snapshot to score them", _state(overdue, 0, 261, higher_is_better=False))
     )
     cards.append(storage_card(queries.database_size().iloc[0]))
     return CARD_CSS + '<div class="mon-grid">' + "".join(cards) + "</div>"
@@ -1458,7 +1506,7 @@ def completeness_chart() -> go.Figure | None:
     if daily.empty:
         return None
     today = daily["day"].iloc[-1]
-    labels = [f"{pd.Timestamp(d):%a %d %b}" + (" (today)" if d == today else "") for d in daily["day"]]
+    labels = ["Today" if d == today else f"{pd.Timestamp(d):%a %d}" for d in daily["day"]]
     figure = go.Figure(
         go.Bar(
             x=labels,
@@ -1471,7 +1519,7 @@ def completeness_chart() -> go.Figure | None:
             width=0.5,
         )
     )
-    figure.update_layout(yaxis={"range": [0, 115], "title": "Collected (% of expected)", "ticksuffix": "%"})
+    figure.update_layout(yaxis={"range": [0, 115], "title": "Collected", "ticksuffix": "%"})
     figure = _style(figure, 320)
     figure.update_layout(hovermode="closest")
     return figure
@@ -1556,7 +1604,8 @@ THEME = gr.themes.Base(
 )
 
 APP_CSS = f"""
-.gradio-container {{max-width: 1400px !important; margin: auto;}}
+.gradio-container {{max-width: 1400px !important; width: 100% !important; margin: auto;}}
+.gradio-container p, .gradio-container label, .gradio-container span {{font-family: var(--font);}}
 /* Gradio sets table cells in a monospace font; use the page font instead. */
 .table-wrap, .table-wrap * {{font-family: var(--font) !important; font-size: 15px;}}
 /* Header band: title, data freshness and the area filter. */
@@ -1567,6 +1616,13 @@ APP_CSS = f"""
 .mb-header {{display: flex; justify-content: space-between; align-items: center;}}
 .mb-brand {{display: flex; gap: 16px; align-items: center;}}
 .mb-logo {{font-size: 44px;}}
+@media (max-width: 640px) {{
+  .mb-logo {{display: none;}}
+  .mb-title {{font-size: 24px;}}
+  .mb-tagline {{font-size: 15px;}}
+  button[role="tab"] {{font-size: 15px !important; padding: 8px 10px !important;}}
+  .mb-part > .tab-wrapper button[role="tab"], .mb-subtabs button[role="tab"] {{font-size: 14px !important;}}
+}}
 .mb-title {{font-size: 30px; font-weight: 800; color: white; letter-spacing: -.01em;}}
 .mb-tagline {{font-size: 17px; color: #d7e6f3; margin-top: 2px;}}
 .mb-sub {{font-size: 15px; color: #b9cfe2; margin-top: 4px;}}
@@ -1598,7 +1654,8 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .mb-trips li:last-child {{border-bottom: none;}}
 .mb-trip {{font-size: 18px; color: {INK};}}
 .mb-trip-to {{font-size: 16px; color: {MUTED}; margin: 2px 0 6px;}}
-.mb-chip {{font-size: 14px; font-weight: 600; border-radius: 999px; padding: 3px 10px; display: inline-block;}}
+.mb-chips {{display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;}}
+.mb-chip {{font-size: 13px; font-weight: 600; border-radius: 999px; padding: 2px 10px; display: inline-block;}}
 .mb-chip-red {{background: #fde8e8; color: #a12a2a;}}
 .mb-chip-blue {{background: #e3edf8; color: #24507f;}}
 .mb-plan {{background: #eaf2fa;}}
@@ -1614,6 +1671,15 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .sf-banner-word {{font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;}}
 .sf-banner-text {{font-size: 24px; font-weight: 600; color: {INK}; margin: 4px 0;}}
 .sf-banner-sub {{font-size: 14px; color: {MUTED};}}
+.sf-stack {{display: flex; flex-direction: column; gap: 14px;}}
+.sf-table {{width: 100%; border-collapse: collapse; font-size: 15px;}}
+.sf-table th {{text-align: left; font-size: 13px; color: {MUTED}; font-weight: 600; padding: 6px 8px; background: none;}}
+.gradio-container .sf-table, .gradio-container .sf-table tr, .gradio-container .sf-table th, .gradio-container .sf-table td {{border: none !important;}}
+.gradio-container .sf-table td {{padding: 9px 8px; border-bottom: 1px solid #eef1f4 !important; color: {INK}; white-space: nowrap;}}
+.sf-table td.sf-area {{white-space: normal;}}
+.sf-table tr:last-child td {{border-bottom: none;}}
+.sf-table .sf-num {{text-align: right; white-space: nowrap;}}
+.sf-table .sf-area {{font-size: 15px;}}
 .sf-grid {{display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;}}
 .sf-card {{background: white; border-radius: 14px; padding: 14px 16px; border-top: 6px solid var(--level);
            box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
@@ -1622,7 +1688,7 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .sf-pill {{font-size: 13px; font-weight: 700; border-radius: 999px; padding: 3px 10px; white-space: nowrap;}}
 .sf-sky {{font-size: 16px; color: {INK}; margin-top: 6px;}}
 .sf-stats {{font-size: 14px; color: {MUTED}; margin: 2px 0 6px;}}
-.sf-alerts {{margin: 0; padding-left: 18px; font-size: 16px; color: {INK};}}
+.sf-alerts {{margin: 0; padding-left: 0; list-style: none; font-size: 16px; color: {INK};}}
 .sf-alerts li {{margin: 4px 0;}}
 .sf-hours {{display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px;}}
 .sf-hour {{border: 1px solid #e6eaee; border-top: 6px solid; border-radius: 12px; padding: 10px; text-align: center;}}
@@ -1673,9 +1739,9 @@ def build_app() -> gr.Blocks:
                         with gr.Column(scale=3):
                             show = gr.Radio(choices=MAP_FILTERS, value=ALL_STATIONS, show_label=False, container=False)
                             map_plot = gr.Plot(show_label=False)
+                            tomorrow = gr.HTML()
                         with gr.Column(scale=2):
                             next_trips = gr.HTML()
-                            tomorrow = gr.HTML()
                     with gr.Accordion("Full list of bike moves, and settings", open=False):
                         with gr.Row():
                             risk = gr.Dropdown(
@@ -1737,10 +1803,9 @@ def build_app() -> gr.Blocks:
                     safety_cards = gr.HTML()
                 with gr.Column(scale=2):
                     safety_map_plot = gr.Plot(show_label=False)
+                    gr.HTML(SAFETY_TIPS)
             safety_hours = gr.HTML()
-            with gr.Row():
-                gr.HTML(SAFETY_TIPS)
-                gr.Markdown(SAFETY_NOTE)
+            gr.HTML(f'<p class="mb-note">{SAFETY_NOTE}</p>')
 
         with gr.Tab("⚙️ Admin") as admin_tab:
             gr.Markdown(
