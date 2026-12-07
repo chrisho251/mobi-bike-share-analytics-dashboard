@@ -59,8 +59,8 @@ instance type Free, and environment variables `PYTHON_VERSION=3.12` and
 
 Open the `https://mobi-dashboard-xxxx.onrender.com` URL Render shows (this
 project's is https://mobi-dashboard-egfw.onrender.com). The
-Today tab should show data from the last 10 to 20 minutes, and there must be no
-**Simulation** badge next to the title. Open every tab once.
+header should show data from the last 10 to 20 minutes, and there must be no
+**Simulated data** badge next to the title. Open every tab once.
 
 If the page shows the simulation banner or "No simulation data yet", the
 `DATABASE_URL` variable is missing or empty: add it under **Environment** and
@@ -79,7 +79,7 @@ redeploy.
 | Symptom | Cause and fix |
 |---|---|
 | Build fails on Python or wheels | Confirm `PYTHON_VERSION` is `3.12`. |
-| Out of memory, service restarts | Free instances have 512 MB. In the dashboard code, lower the history window of the Plan Ahead queries (`days` in `queries.py`). |
+| Out of memory, service restarts | Free instances have 512 MB. In the dashboard code, lower the history window of the Plan ahead queries (`days` in `queries.py`). |
 | `permission denied for table` | Re-run the `GRANT` statements of step 1 on the right database. |
 | Charts empty after a restart | The first load queries Neon after it woke up; reload after a few seconds. |
 | Site works but data is old | The pipeline stopped, not the dashboard: check the Admin tab and the GitHub Actions runs. |

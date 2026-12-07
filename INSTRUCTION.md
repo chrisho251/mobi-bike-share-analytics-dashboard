@@ -104,7 +104,7 @@ uv run python simulation/replay.py     # trains, forecasts and scores, 6 to 9 mi
 uv run python -m mobi.app              # dashboard on http://localhost:7860
 ```
 
-Open http://localhost:7860. A yellow **Simulation** badge next to the title
+Open http://localhost:7860. A grey **Simulated data** badge next to the title
 confirms the data source. Stop the server with `Ctrl+C`.
 
 The simulation is seeded, but by default it ends at the current time. To get
@@ -317,10 +317,10 @@ Render sets `PORT` itself, and the app reads it.
 Open the `https://<service-name>.onrender.com` address Render shows. Check
 that:
 
-- there is no Simulation badge next to the title;
-- the header of the Today tab shows data from the last 10 to 20 minutes;
-- all four tabs load;
-- the Monitoring tiles are green.
+- there is no Simulated data badge next to the title;
+- the header shows data from the last 10 to 20 minutes;
+- every tab loads, the three under Bike inventory included;
+- the Admin tiles are green.
 
 ### Free plan behaviour
 
@@ -361,6 +361,6 @@ that:
 | Port 7860 already in use | Stop the other server, or set `PORT`: `$env:PORT = "7861"` (PowerShell) or `PORT=7861 uv run python -m mobi.app` (bash). |
 | `weather failed` in a pipeline log | Open-Meteo was briefly unreachable. Weather is optional, and the next run retries. |
 | Render build fails | Check that `PYTHON_VERSION` is `3.12`. |
-| Render shows the Simulation badge | `DATABASE_URL` is missing in the Render **Environment** settings. Add it and redeploy. |
+| Render shows the Simulated data badge | `DATABASE_URL` is missing in the Render **Environment** settings. Add it and redeploy. |
 | `permission denied for table` on Render | Run the `GRANT` statements of C1 again on the right database. |
 | The site works but the data is old | The pipeline stopped, not the dashboard. Check the Actions runs and the cron-job.org history. |

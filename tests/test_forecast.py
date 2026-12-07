@@ -1,5 +1,6 @@
 """Tests for training, forecasting, correction and scoring."""
 
+import pickle
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -112,3 +113,21 @@ def test_model_trains_only_on_the_recent_window(network, monkeypatch):
         run = conn.execute(select(db.model_runs)).one()
     # 109 snapshots lie in the window; the last 6 have no outcome yet.
     assert run.n_train + run.n_valid == 20 * (109 - 6)
+
+
+def test_model_is_stored_compressed_and_older_models_still_load(network):
+    forecast.predict_next_hour()
+    model, version, trained_at = forecast.load_model()
+    with db.get_engine().connect() as conn:
+        stored = conn.execute(select(db.model_store.c.model)).scalar()
+    assert len(stored) < len(pickle.dumps(model))
+
+    # A model saved before compression was a plain pickle.
+    db.upsert(
+        db.model_store,
+        [{"name": "current", "model_version": version, "trained_at": trained_at,
+          "library_version": forecast._library_version(), "model": pickle.dumps(model)}],
+        ["name"],
+        update_cols=["model"],
+    )
+    assert forecast.load_model()[1] == version

@@ -23,6 +23,7 @@ recent error is mostly noise.
 
 import logging
 import pickle
+import zlib
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -62,8 +63,8 @@ ACTUAL_LOOKBACK = timedelta(hours=12)
 TRAIN_WINDOW = timedelta(days=28)
 # How often the model is retrained. The runs in between reuse the stored model
 # and read only the last hour of snapshots. A training run reads the whole
-# TRAIN_WINDOW, so retraining daily keeps the database's monthly network
-# transfer within the free plan; the simulation replay retrains daily too.
+# TRAIN_WINDOW, the largest read of the pipeline: retraining every hour used up
+# Neon's free 5 GB of monthly network transfer within about ten days.
 RETRAIN_EVERY = timedelta(hours=24)
 
 
@@ -101,7 +102,11 @@ def fill_actuals() -> int:
     if pending.empty:
         return 0
     pending = features._to_ns(pending, ["base_time", "target_time"])
-    status = features.load_status(since=oldest - features.MATCH_TOLERANCE)
+    # Usually only the last run's forecasts are pending, so reading from the
+    # oldest of them, not from ACTUAL_LOOKBACK, keeps the read small.
+    status = features.load_status(
+        since=pending["target_time"].min().to_pydatetime() - features.MATCH_TOLERANCE
+    )
     observations = (
         status.rename(columns={"snapshot_time": "obs_time", "num_bikes": "value"})
         .sort_values("obs_time")
@@ -264,13 +269,29 @@ def trusted_stations(scored: pd.DataFrame) -> set[str]:
             "baseline": (scored["actual"] - scored["pred_baseline"]).abs(),
         }
     )
-    by_station = errors.groupby("station_id").agg(
+    by_station = errors.groupby("station_id", as_index=False).agg(
         model=("model", "mean"), baseline=("baseline", "mean"), n=("model", "size")
     )
+    return trusted_from_errors(by_station)
+
+
+def trusted_from_errors(by_station: pd.DataFrame) -> set[str]:
+    """Applies the trust rule to per-station mean errors.
+
+    Args:
+        by_station: Columns station_id, n (forecasts scored), model and
+            baseline (mean absolute errors).
+
+    Returns:
+        The ids of stations with at least SELECTION_MIN_FORECASTS forecasts
+        whose mean model error is lower than their mean baseline error.
+    """
+    if by_station.empty:
+        return set()
     trusted = (by_station["n"] >= SELECTION_MIN_FORECASTS) & (
         by_station["model"] < by_station["baseline"]
     )
-    return set(by_station.index[trusted])
+    return set(by_station.loc[trusted, "station_id"])
 
 
 def correct(rows: pd.DataFrame, trusted: set[str]) -> pd.DataFrame:
@@ -316,30 +337,14 @@ def to_log_rows(rows: pd.DataFrame, version: str, created_at) -> list[dict]:
     ]
 
 
-def _recent_scored(latest) -> pd.DataFrame:
-    """Reads the forecasts scored within SELECTION_WINDOW before latest."""
-    return features.read_query(
-        select(
-            predictions_log.c.station_id,
-            predictions_log.c.pred_baseline,
-            predictions_log.c.pred_model,
-            predictions_log.c.actual,
-        ).where(
-            predictions_log.c.actual.is_not(None),
-            predictions_log.c.target_time > latest - SELECTION_WINDOW,
-        )
-    )
+def _recent_errors(latest) -> pd.DataFrame:
+    """Averages each station's errors over SELECTION_WINDOW before latest.
 
-
-def _trusted_now(latest) -> set[str]:
-    """Applies the trusted_stations rule in the database.
-
-    Gives the same set as trusted_stations(_recent_scored(latest)), but the
-    database returns one row per station instead of every scored forecast,
-    which keeps each pipeline run's network transfer small.
+    The database does the averaging, so one row per station is read instead
+    of every scored forecast of the window.
     """
     p = predictions_log.c
-    by_station = features.read_query(
+    return features.read_query(
         select(
             p.station_id,
             func.count().label("n"),
@@ -349,8 +354,6 @@ def _trusted_now(latest) -> set[str]:
         .where(p.actual.is_not(None), p.target_time > latest - SELECTION_WINDOW)
         .group_by(p.station_id)
     )
-    trusted = (by_station["n"] >= SELECTION_MIN_FORECASTS) & (by_station["model"] < by_station["baseline"])
-    return set(by_station.loc[trusted, "station_id"])
 
 
 def _library_version() -> str:
@@ -376,7 +379,7 @@ def save_model(model, version: str, trained_at: datetime) -> None:
                 "model_version": version,
                 "trained_at": trained_at,
                 "library_version": _library_version(),
-                "model": pickle.dumps(model),
+                "model": zlib.compress(pickle.dumps(model), 9),
             }
         ],
         ["name"],
@@ -388,7 +391,8 @@ def load_model():
     """Reads the current model written by save_model.
 
     The pickle was written by this pipeline into its own database, so it is
-    trusted.
+    trusted. It is stored compressed, about 12 times smaller, because every
+    run reads it; a model stored before compression loads as it is.
 
     Returns:
         A tuple (model, version, trained_at), or None if no model is stored or
@@ -404,7 +408,12 @@ def load_model():
             row.model_version, row.library_version,
         )
         return None
-    return pickle.loads(row.model), row.model_version, row.trained_at
+    blob = row.model
+    try:
+        blob = zlib.decompress(blob)
+    except zlib.error:
+        pass  # stored before compression
+    return pickle.loads(blob), row.model_version, row.trained_at
 
 
 def _build_features(since) -> pd.DataFrame:
@@ -458,5 +467,5 @@ def predict_next_hour() -> int:
     current = frame[frame["snapshot_time"] == pd.Timestamp(latest)]
     if current.empty:
         return 0
-    rows = correct(forecast(model, current), _trusted_now(latest))
+    rows = correct(forecast(model, current), trusted_from_errors(_recent_errors(latest)))
     return upsert(predictions_log, to_log_rows(rows, version, now), ["station_id", "base_time"])

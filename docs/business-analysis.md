@@ -35,10 +35,11 @@ bikes.
 
 | Stakeholder | Decision | Where the dashboard answers it |
 |---|---|---|
-| Dispatcher | Which stations to fix in the next hour, and which van trips come first | Today |
+| Dispatcher | Which stations to fix in the next hour, and which van loads come first | Bike inventory › Right now |
 | Operations manager | Whether the data and the forecasts can be trusted today | Admin |
-| Planner | Which stations need a routine move, more docks or fewer docks | Plan Ahead, Station |
-| Data team | Whether the model beats "no change", and where | Admin, Station |
+| Planner | Which stations need a routine move, more docks or fewer docks | Bike inventory › Plan ahead, One station |
+| Rider | Whether it is safe to ride in the next hour, and what to watch out for | Riding safely |
+| Data team | Whether the model beats "no change", and where | Admin, One station |
 
 ## 2. How the problem is measured
 
@@ -134,12 +135,13 @@ rain cuts leisure demand more than commuter demand.
 
 | Before | With the dashboard |
 |---|---|
-| Stations are found empty or full by riders, or on a van's round | The Today tab shows every empty and full station now and lists the van trips for the stations forecast to run low or fill within the hour |
-| The dispatcher chooses pickups and drop-offs from memory | Each station at risk has a suggested source or destination within 2 km, grouped into van trips of up to 20 bikes |
+| Stations are found empty or full by riders, or on a van's round | "Right now" shows every empty and full station and lists the van loads for the stations forecast to run low or fill within the hour |
+| The dispatcher chooses pickups and drop-offs from memory | Each station at risk has a suggested source or destination within 2 km, grouped into van loads of up to 20 bikes |
 | No record of whether forecasts help | Every forecast is scored an hour later, and the dashboard falls back to "no change" wherever the model is not better |
-| Routine moves rely on experience | Plan Ahead shows the stations and hours where the same problem returns every weekday |
-| Lost fares are invisible | Fares lost are estimated per station and today, and Plan Ahead ranks stations by money lost |
+| Routine moves rely on experience | "Plan ahead" shows the stations and hours where the same problem returns every weekday |
+| Lost fares are invisible | Money lost is estimated per station and today, and "Plan ahead" ranks stations by it |
 | Staffing ignores the weather | Tomorrow's plan applies the measured rain effect to the forecast: keep commute shifts, move a midday van to maintenance on wet days |
+| Riders get no warning about the weather | "Riding safely" warns about rain, snow, ice, wind, fog and darkness in the next hour, area by area, with advice |
 
 At 12:30 on 29 November the plan moved 133 bikes in 36 trips, and its 10 most
 urgent trips moved 77 of them (58 %). Eight stations had no partner within

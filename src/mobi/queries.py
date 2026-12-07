@@ -1,8 +1,7 @@
 """Read-only queries that feed the dashboard.
 
-Every function only reads. Results are cached for a short time, so many viewers
-refreshing at once do not each hit the database; slow-moving analysis queries
-are cached longer than live monitoring ones.
+Every function only reads. Results are cached for one pipeline cycle, so the
+database is read at most once per cycle however many pages are open.
 """
 
 import time
@@ -26,11 +25,23 @@ from mobi.db import (
 LOCAL_TZ = features.LOCAL_TZ
 
 
-def ttl_cache(seconds: int):
-    """Caches a DataFrame-returning function for a number of seconds.
+# The pipeline is started every 10 minutes, at :00, :10 and so on, and has
+# written its data within about a minute. Cached results are renewed once per
+# cycle, CYCLE_PHASE seconds after each start: the dashboard then reads new
+# data while the pipeline's run still keeps Neon awake, instead of waking it
+# up again. Refreshing every minute kept Neon awake whenever a page was open,
+# which spends the free plan's compute hours.
+CYCLE_SECONDS = 600
+CYCLE_PHASE = 90
+
+
+def ttl_cache(seconds: int = CYCLE_SECONDS, phase: int = CYCLE_PHASE):
+    """Caches a function's result for a fixed slot of time.
 
     Args:
-        seconds: How long a result stays valid.
+        seconds: Length of a slot: a result is reused until the slot ends.
+        phase: Offset of the slot boundaries, in seconds past a multiple of
+            `seconds` since the epoch.
 
     Returns:
         A decorator. The wrapped function returns a copy of a DataFrame result,
@@ -45,7 +56,7 @@ def ttl_cache(seconds: int):
 
         @wraps(function)
         def wrapper(*args):
-            result = cached(int(time.time() // seconds), *args)
+            result = cached(int((time.time() - phase) // seconds), *args)
             return result.copy() if isinstance(result, pd.DataFrame) else result
 
         return wrapper
@@ -65,6 +76,12 @@ def to_local(values: pd.Series) -> pd.Series:
     return pd.to_datetime(values).dt.tz_localize("UTC").dt.tz_convert(LOCAL_TZ)
 
 
+@ttl_cache()
+def station_list() -> pd.DataFrame:
+    """Returns the stations table (see features.load_stations)."""
+    return features.load_stations()
+
+
 def latest_snapshot_time():
     """Returns the newest snapshot time (naive UTC), or None if empty."""
     with get_engine().connect() as conn:
@@ -81,7 +98,7 @@ def _since(hours: float):
     return None if latest is None else latest - timedelta(hours=hours)
 
 
-@ttl_cache(30)
+@ttl_cache()
 def overview() -> pd.DataFrame:
     """Returns the latest state and forecast of every station.
 
@@ -116,7 +133,7 @@ def overview() -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(60)
+@ttl_cache()
 def network_timeline(hours: int = 24, area: str | None = None) -> pd.DataFrame:
     """Counts empty and full stations at every snapshot.
 
@@ -149,7 +166,7 @@ def network_timeline(hours: int = 24, area: str | None = None) -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(300)
+@ttl_cache()
 def forecast_errors(days: int = 14) -> pd.DataFrame:
     """Sums the errors of scored forecasts per target time and area.
 
@@ -191,7 +208,7 @@ def forecast_errors(days: int = 14) -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(300)
+@ttl_cache()
 def station_trust() -> pd.DataFrame:
     """Returns which forecast the correction uses at each station now.
 
@@ -224,7 +241,7 @@ def station_trust() -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(300)
+@ttl_cache()
 def model_history(limit: int = 2000) -> pd.DataFrame:
     """Returns the most recent training runs, oldest first.
 
@@ -249,7 +266,7 @@ def _per_snapshot(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(600)
+@ttl_cache()
 def fill_by_area_hour(days: int = 7) -> pd.DataFrame:
     """Returns the average fill level by area and local hour of day.
 
@@ -283,7 +300,7 @@ def fill_by_area_hour(days: int = 7) -> pd.DataFrame:
     return (totals["fill"] / totals["n"] * 100).unstack("local_hour")
 
 
-@ttl_cache(600)
+@ttl_cache()
 def activity_by_hour(days: int = 7) -> pd.DataFrame:
     """Measures how busy the network is by hour, in dry versus rainy hours.
 
@@ -378,7 +395,7 @@ def _changes(since) -> pd.DataFrame:
     return features.read_query(select(steps).where(steps.c.change != 0))
 
 
-@ttl_cache(600)
+@ttl_cache()
 def weekday_flows(days: int = 7) -> pd.DataFrame:
     """Returns each station's average net bike flow by weekday hour.
 
@@ -454,7 +471,7 @@ def _step_since(since) -> float:
     return planning.step_hours(times["snapshot_time"])
 
 
-@ttl_cache(600)
+@ttl_cache()
 def station_losses(days: int = 7) -> pd.DataFrame:
     """Estimates the rentals and fares each station lost while empty.
 
@@ -481,7 +498,7 @@ def station_losses(days: int = 7) -> pd.DataFrame:
     return table.merge(names, on="station_id")
 
 
-@ttl_cache(60)
+@ttl_cache()
 def losses_today() -> pd.DataFrame:
     """Estimates the fares lost since local midnight of the newest snapshot.
 
@@ -506,7 +523,7 @@ def losses_today() -> pd.DataFrame:
     return table.drop(columns="pickups_per_hour")
 
 
-@ttl_cache(600)
+@ttl_cache()
 def rain_effects(days: int = 14) -> pd.DataFrame:
     """Measures the change in riding in rainy hours for each part of the day.
 
@@ -519,7 +536,7 @@ def rain_effects(days: int = 14) -> pd.DataFrame:
     return planning.rain_effects(activity_by_hour(days))
 
 
-@ttl_cache(300)
+@ttl_cache()
 def weather_for_day(offset_days: int = 1) -> tuple[pd.Timestamp | None, pd.DataFrame]:
     """Returns the hourly weather of a day relative to the newest snapshot.
 
@@ -537,7 +554,7 @@ def weather_for_day(offset_days: int = 1) -> tuple[pd.Timestamp | None, pd.DataF
     return day, planning.day_weather(features.load_weather(), day, LOCAL_TZ)
 
 
-@ttl_cache(600)
+@ttl_cache()
 def rainy_hours(days: int = 14) -> int:
     """Counts the past hours with rain in the last `days` days of weather."""
     since = _since(24 * days)
@@ -549,7 +566,7 @@ def rainy_hours(days: int = 14) -> int:
     return int((past["precipitation"] > 0).sum())
 
 
-@ttl_cache(300)
+@ttl_cache()
 def database_size() -> pd.DataFrame:
     """Measures the database and how far back its history reaches.
 
@@ -575,7 +592,7 @@ def database_size() -> pd.DataFrame:
     return pd.DataFrame([{"bytes": size, "snapshot_days": ages[0], "forecast_days": ages[1]}])
 
 
-@ttl_cache(300)
+@ttl_cache()
 def daily_completeness(days: int = 7) -> pd.DataFrame:
     """Measures how much of each day's expected data was collected.
 
@@ -616,7 +633,7 @@ def _local_timestamp(value) -> pd.Timestamp:
     return pd.Timestamp(value).tz_localize("UTC").tz_convert(LOCAL_TZ)
 
 
-@ttl_cache(60)
+@ttl_cache()
 def stations_per_snapshot(hours: int = 48) -> pd.DataFrame:
     """Counts the stations present in each snapshot.
 
@@ -640,7 +657,7 @@ def stations_per_snapshot(hours: int = 48) -> pd.DataFrame:
     return frame
 
 
-@ttl_cache(60)
+@ttl_cache()
 def pipeline_status() -> pd.DataFrame:
     """Summarises the freshness and completeness of every pipeline output.
 
@@ -688,6 +705,7 @@ def pipeline_status() -> pd.DataFrame:
     )
 
 
+@ttl_cache()
 def station_history(station_id: str, hours: int = 24) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns one station's recent bike counts and its forecasts.
 

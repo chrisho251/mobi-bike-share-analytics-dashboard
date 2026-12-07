@@ -89,9 +89,9 @@ def test_queries_match_the_pipeline_rule(network, sqlite_db):
     assert accuracy.mean_errors(errors)["model"] == pytest.approx(3.0)
 
     trust = queries.station_trust.__wrapped__()
-    assert set(trust.loc[trust["trusted"], "station_id"]) == forecast.trusted_stations(
-        forecast._recent_scored(network)
-    ) == forecast._trusted_now(network) == {"s00"}
+    assert set(trust.loc[trust["trusted"], "station_id"]) == forecast.trusted_from_errors(
+        forecast._recent_errors(network)
+    ) == {"s00"}
 
 
 def test_network_timeline_filters_by_area(network, sqlite_db):
