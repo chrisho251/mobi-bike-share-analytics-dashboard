@@ -123,8 +123,10 @@ weather now and in one hour, and the station's location and area. It is a
 scikit-learn `HistGradientBoostingRegressor` with absolute-error loss: most
 stations do not change within an hour, and a median-predicting model falls
 back to "no change" where it finds no signal. Early stopping sizes the model to
-the data available. The pipeline retrains it once an hour on the last 28 days
-of snapshots, and reuses the stored model in the runs between.
+the data available. The pipeline retrains it once a day on the last 28 days
+of snapshots, and reuses the stored model in the runs between. A training run
+reads the whole 28 days, so retraining daily keeps Neon's network transfer
+within the free plan.
 
 The corrected forecast is chosen per station from the last 24 hours of scored
 forecasts: the model where its error was lower than the baseline's, the

@@ -61,8 +61,10 @@ ACTUAL_LOOKBACK = timedelta(hours=12)
 # each weekday, and the cost of a training run stops growing with the history.
 TRAIN_WINDOW = timedelta(days=28)
 # How often the model is retrained. The runs in between reuse the stored model
-# and read only the last hour of snapshots.
-RETRAIN_EVERY = timedelta(hours=1)
+# and read only the last hour of snapshots. A training run reads the whole
+# TRAIN_WINDOW, so retraining daily keeps the database's monthly network
+# transfer within the free plan; the simulation replay retrains daily too.
+RETRAIN_EVERY = timedelta(hours=24)
 
 
 def _latest_snapshot_time():
@@ -329,6 +331,28 @@ def _recent_scored(latest) -> pd.DataFrame:
     )
 
 
+def _trusted_now(latest) -> set[str]:
+    """Applies the trusted_stations rule in the database.
+
+    Gives the same set as trusted_stations(_recent_scored(latest)), but the
+    database returns one row per station instead of every scored forecast,
+    which keeps each pipeline run's network transfer small.
+    """
+    p = predictions_log.c
+    by_station = features.read_query(
+        select(
+            p.station_id,
+            func.count().label("n"),
+            func.avg(func.abs(p.actual - p.pred_model)).label("model"),
+            func.avg(func.abs(p.actual - p.pred_baseline)).label("baseline"),
+        )
+        .where(p.actual.is_not(None), p.target_time > latest - SELECTION_WINDOW)
+        .group_by(p.station_id)
+    )
+    trusted = (by_station["n"] >= SELECTION_MIN_FORECASTS) & (by_station["model"] < by_station["baseline"])
+    return set(by_station.loc[trusted, "station_id"])
+
+
 def _library_version() -> str:
     """Returns the installed scikit-learn version."""
     import sklearn
@@ -434,5 +458,5 @@ def predict_next_hour() -> int:
     current = frame[frame["snapshot_time"] == pd.Timestamp(latest)]
     if current.empty:
         return 0
-    rows = correct(forecast(model, current), trusted_stations(_recent_scored(latest)))
+    rows = correct(forecast(model, current), _trusted_now(latest))
     return upsert(predictions_log, to_log_rows(rows, version, now), ["station_id", "base_time"])

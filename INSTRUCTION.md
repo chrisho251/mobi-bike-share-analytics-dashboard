@@ -23,7 +23,7 @@ Open-Meteo ─────┘          ▲
 ```
 
 - `python -m mobi.pipeline` does one cycle. It stores station status and
-  weather, scores forecasts made an hour ago, retrains the model once an hour
+  weather, scores forecasts made an hour ago, retrains the model once a day
   and logs new forecasts.
 - `python -m mobi.app` is the Gradio dashboard. It only reads the database.
 - `DATABASE_URL` decides which database every component uses. When it is not

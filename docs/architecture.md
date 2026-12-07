@@ -31,7 +31,7 @@ stop the next; the run is marked failed unless only weather failed.
    keyed by station and feed timestamp, so repeated runs never duplicate rows.
 2. **Score** (`forecast.fill_actuals`): for forecasts whose target time has
    passed, store the observed bike count (nearest snapshot within 5 minutes).
-3. **Train** (`features.py`, `forecast.train_model`), once an hour: build one
+3. **Train** (`features.py`, `forecast.train_model`), once a day: build one
    feature row per station snapshot of the last 28 days (current bikes,
    30/60-minute lags, local hour and weekday, weather now and in one hour,
    location, area) and fit a gradient-boosted regressor of the change in bikes
