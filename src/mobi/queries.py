@@ -665,7 +665,9 @@ def pipeline_status() -> pd.DataFrame:
         One row with last_snapshot, snapshots_24h, stations_reporting,
         stations_total, last_weather_fetch, last_model_run, last_model_mae,
         last_baseline_mae and overdue_forecasts (forecasts whose target passed
-        more than 15 minutes ago without an actual).
+        more than 15 minutes ago without an actual, although a snapshot near
+        the target exists to score them; a missed snapshot is not a scoring
+        fault, and the Collection tile already reports it).
     """
     latest = latest_snapshot_time()
     s, p = station_status.c, predictions_log.c
@@ -681,11 +683,22 @@ def pipeline_status() -> pd.DataFrame:
             reporting = conn.execute(
                 select(func.count()).select_from(station_status).where(s.snapshot_time == latest)
             ).scalar()
+            observed = (
+                select(s.station_id)
+                .where(
+                    s.station_id == p.station_id,
+                    s.snapshot_time.between(
+                        p.target_time - features.MATCH_TOLERANCE, p.target_time + features.MATCH_TOLERANCE
+                    ),
+                )
+                .exists()
+            )
             overdue = conn.execute(
                 select(func.count()).select_from(predictions_log).where(
                     p.actual.is_(None),
                     p.target_time < latest - timedelta(minutes=15),
                     p.target_time > latest - timedelta(hours=12),
+                    observed,
                 )
             ).scalar()
     return pd.DataFrame(
