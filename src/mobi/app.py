@@ -9,7 +9,8 @@ Two parts, one per audience, and the technical detail:
                   riding, the stations that lose the most money, weekday flows.
   * One station - one station's bikes and forecasts.
 * Riding safely, for riders: next-hour weather and air-quality warnings for
-  each area, and allergy trees in flower near each station.
+  each area, allergy trees in flower near each station, bike routes and
+  sights on the map.
 * Admin - pipeline health and forecast accuracy.
 
 Run with: uv run --extra app python -m mobi.app
@@ -719,9 +720,15 @@ SAFETY_NOTE = (
     "Hay fever: there is no free pollen count for Vancouver, so the dashboard shows which allergy trees usually flower "
     f"this month and counts them within {allergy.RADIUS_M} m of each station from the City's public tree inventory, "
     "mostly street trees; trees on private land are not in it. "
-    f"Trees: City of Vancouver open data. {citydata.ATTRIBUTION}"
+    f"Trees, bike routes and sights: City of Vancouver open data. {citydata.ATTRIBUTION}"
 )
 COLOUR_WEATHER, COLOUR_HAY_FEVER = "Riding weather", "Hay fever trees nearby"
+LAYER_ROUTES, LAYER_SIGHTS = "Bike routes", "Sights"
+# Bike routes in blues, so they do not read as a safety level.
+ROUTE_COLORS = {True: "#1f5fa8", False: "#8fb3d9"}
+ROUTE_NAMES = {True: "Bike route, all ages", False: "Other bike route"}
+# Sights in pink, purple and near-black, clear of the safety and hay fever colours.
+SIGHT_COLORS = {citydata.PARK: "#d65fa8", citydata.ART: "#8e44ad", citydata.CULTURE: "#333333"}
 # Hay fever bands, from none (grey) to many trees (dark brown).
 HAY_COLORS = dict(zip([label for _, label in allergy.BANDS], ["#cfd6dc", "#f3cf7a", "#e0922f", "#9c4f12"]))
 HAY_STATIONS_SHOWN = 5
@@ -889,6 +896,69 @@ def _air_line(pm25: float) -> str:
     return "" if index is None else f"<br>🫁 air {index}"
 
 
+def _bounds(stations: pd.DataFrame, margin: float = 0.01) -> tuple[float, float, float, float]:
+    """Returns (lat0, lat1, lon0, lon1) around some stations, with a margin in degrees (about 1 km)."""
+    return (
+        stations["lat"].min() - margin, stations["lat"].max() + margin,
+        stations["lon"].min() - margin, stations["lon"].max() + margin,
+    )
+
+
+def route_traces(bounds: tuple[float, float, float, float]) -> list[go.Scattermap]:
+    """Draws the bike routes that reach into the map, all-ages routes on top.
+
+    Each kind of route is one line trace with gaps between its segments, so the
+    whole network costs two traces.
+
+    Args:
+        bounds: Output of _bounds.
+
+    Returns:
+        Up to two line traces; none when the routes file is missing.
+    """
+    lat0, lat1, lon0, lon1 = bounds
+    traces = []
+    for aaa in (False, True):
+        lons, lats = [], []
+        for segment in citydata.bikeways():
+            line = segment["line"]
+            if segment["aaa"] != aaa or not any(lat0 <= lat <= lat1 and lon0 <= lon <= lon1 for lon, lat in line):
+                continue
+            lons += [lon for lon, _ in line] + [None]
+            lats += [lat for _, lat in line] + [None]
+        if lons:
+            traces.append(go.Scattermap(
+                lon=lons, lat=lats, mode="lines", name=ROUTE_NAMES[aaa], hoverinfo="skip",
+                line={"color": ROUTE_COLORS[aaa], "width": 3 if aaa else 2},
+            ))
+    return traces
+
+
+def sight_traces(bounds: tuple[float, float, float, float]) -> list[go.Scattermap]:
+    """Marks the parks, public art and museums, galleries and theatres in the map.
+
+    Args:
+        bounds: Output of _bounds.
+
+    Returns:
+        One marker trace per kind of sight that has any in the map.
+    """
+    lat0, lat1, lon0, lon1 = bounds
+    sights = citydata.sights()
+    sights = sights[sights["lat"].between(lat0, lat1) & sights["lon"].between(lon0, lon1)]
+    traces = []
+    for kind in citydata.SIGHT_KINDS:
+        rows = sights[sights["kind"] == kind]
+        if not rows.empty:
+            traces.append(go.Scattermap(
+                lat=rows["lat"], lon=rows["lon"], mode="markers", name=kind,
+                marker={"size": 7, "color": SIGHT_COLORS[kind], "opacity": 0.8},
+                text=rows["name"], customdata=rows["detail"],
+                hovertemplate="<b>%{text}</b><br>%{customdata}<extra></extra>",
+            ))
+    return traces
+
+
 def hay_fever_counts(stations: pd.DataFrame, month: int) -> tuple[pd.DataFrame, list[str], bool]:
     """Counts the allergy trees near each station for the hay fever card and map.
 
@@ -961,7 +1031,7 @@ def hay_fever_card(hay: pd.DataFrame, genera: list[str], in_season: bool, month:
 
 def safety_map(
     stations: pd.DataFrame, outlook: pd.DataFrame, hay: pd.DataFrame, area: str,
-    colour_by: str, in_season: bool,
+    colour_by: str, layers: list[str], in_season: bool,
 ) -> go.Figure | None:
     """Maps the stations, coloured by their area's safety level or by allergy trees nearby.
 
@@ -971,6 +1041,7 @@ def safety_map(
         hay: Output of hay_fever_counts for the same stations.
         area: An area name, or ALL_AREAS.
         colour_by: COLOUR_WEATHER or COLOUR_HAY_FEVER.
+        layers: Any of LAYER_ROUTES and LAYER_SIGHTS, drawn under the stations.
         in_season: Whether the trees counted in hay are in flower now.
 
     Returns:
@@ -1011,8 +1082,13 @@ def safety_map(
                 "air": "Air (AQHI-Plus)", "num_bikes": "Bikes to rent", "num_docks": "Free docks",
             },
         )
-    figure = points
-    figure.update_traces(marker={"size": 12, "opacity": 0.9})
+    # Stations first in the legend, before the routes and sights.
+    points.update_traces(marker={"size": 12, "opacity": 0.9}, legendrank=1)
+    bounds = _bounds(frame)
+    under = (route_traces(bounds) if LAYER_ROUTES in layers else []) + (
+        sight_traces(bounds) if LAYER_SIGHTS in layers else []
+    )
+    figure = go.Figure(data=[*under, *points.data], layout=points.layout)
     figure.update_layout(
         height=460, margin={"l": 0, "r": 0, "t": 0, "b": 0},
         map={"style": "carto-positron", **map_view(frame, area, width=540, height=460)},
@@ -1025,12 +1101,13 @@ def safety_map(
     return figure
 
 
-def refresh_safety(area: str, colour_by: str = COLOUR_WEATHER) -> tuple:
+def refresh_safety(area: str, colour_by: str = COLOUR_WEATHER, layers: list[str] | None = None) -> tuple:
     """Recomputes the Riding safely tab.
 
     Args:
         area: An area name, or ALL_AREAS.
         colour_by: COLOUR_WEATHER or COLOUR_HAY_FEVER, for the map.
+        layers: Any of LAYER_ROUTES and LAYER_SIGHTS, for the map.
 
     Returns:
         The banner, the area cards, the hourly strip, the map and the hay
@@ -1049,7 +1126,7 @@ def refresh_safety(area: str, colour_by: str = COLOUR_WEATHER) -> tuple:
         safety_banner(outlook),
         area_cards(outlook, area),
         hours_strip(weather, area),
-        safety_map(stations, outlook, hay, area, colour_by, in_season),
+        safety_map(stations, outlook, hay, area, colour_by, layers or [], in_season),
         hay_fever_card(hay, genera, in_season, month, area),
     )
 
@@ -1959,9 +2036,13 @@ def build_app() -> gr.Blocks:
                     safety_cards = gr.HTML()
                     hay_card = gr.HTML()
                 with gr.Column(scale=2):
-                    colour_by = gr.Radio(
-                        [COLOUR_WEATHER, COLOUR_HAY_FEVER], value=COLOUR_WEATHER, label="Colour stations by"
-                    )
+                    with gr.Row():
+                        colour_by = gr.Radio(
+                            [COLOUR_WEATHER, COLOUR_HAY_FEVER], value=COLOUR_WEATHER, label="Colour stations by"
+                        )
+                        layers = gr.CheckboxGroup(
+                            [LAYER_ROUTES, LAYER_SIGHTS], value=[LAYER_ROUTES], label="Also show"
+                        )
                     safety_map_plot = gr.Plot(show_label=False)
                     gr.HTML(SAFETY_TIPS)
             safety_hours = gr.HTML()
@@ -2003,7 +2084,7 @@ def build_app() -> gr.Blocks:
                 [cards, map_plot, next_trips, tomorrow, actions_summary, moves_table, risk_table],
             ),
             (
-                [safety_tab], refresh_safety, [area, colour_by],
+                [safety_tab], refresh_safety, [area, colour_by, layers],
                 [safety_banner_html, safety_cards, safety_hours, safety_map_plot, hay_card],
             ),
             ([plan_tab], refresh_plan, [area], [tomorrow_plot, rain_plot, loss_summary, loss_frame]),

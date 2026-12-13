@@ -13,7 +13,7 @@ It has four layers, each a single responsibility.
 | Mobi GBFS 2.3 feed (`gbfs.kappa.fifteen.eu`) | `station_status`: bikes and free docks per station; `station_information`: name, location, capacity | status every 10 min; station metadata hourly |
 | Open-Meteo forecast API | Hourly temperature, precipitation and wind for downtown Vancouver, one day back and two days ahead | hourly |
 | Open-Meteo forecast and air-quality APIs (dashboard only) | The next 12 hours of weather and PM2.5 for each area, for the riding warnings | every 10 min, cached |
-| City of Vancouver open data (dashboard only) | Public trees of seven allergy genera | downloaded by hand with `python -m mobi.citydata`, kept in `src/mobi/data/` |
+| City of Vancouver open data (dashboard only) | Public trees of seven allergy genera, bike routes, parks, public art, museums and theatres | downloaded by hand with `python -m mobi.citydata`, kept in `src/mobi/data/` |
 
 Weather and station metadata change slowly, so they are fetched at most once
 per hour. This also keeps the shared GitHub runner IPs under Open-Meteo's
@@ -111,7 +111,7 @@ above the tabs applies to all of them:
 |---|---|---|
 | Bike inventory › Right now | headline numbers (no bikes, no free docks, money lost today, bikes to move next hour); station map by state (no bikes, few bikes, OK, few free docks, no free docks), filterable; next five van loads; tomorrow's plan. "Full list of bike moves, and settings": summary, all van loads, stations expected to run out. Controls: map filter, problem, van capacity, van loads possible | operations staff |
 | Bike inventory › Plan ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by money lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
-| Riding safely | next-hour verdict for the city; per-area weather, air quality and warnings; hay fever card; station map coloured by its area's verdict or by allergy trees nearby; the next 8 hours; riding tips. Controls: map colours | riders |
+| Riding safely | next-hour verdict for the city; per-area weather, air quality and warnings; hay fever card; station map coloured by its area's verdict or by allergy trees nearby, with bike routes and sights; the next 8 hours; riding tips. Controls: map colours, map layers | riders |
 | Bike inventory › One station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
 | Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
 
@@ -138,9 +138,11 @@ birch, willow and oak, January to June) and counts them within 200 m of each
 station in the City's public tree inventory. Out of season it counts all of
 them and says which start next.
 
-**City data** (`citydata.py`). The trees change a few times a year, so they
-are kept as a file in `src/mobi/data/` (about 540 KB) and updated by running
-`python -m mobi.citydata`.
+**City data** (`citydata.py`). Trees, bike routes and sights change a few times
+a year, so they are kept as files in `src/mobi/data/` (about 1.1 MB) and
+updated by running `python -m mobi.citydata`. The map draws the bike routes as
+two line traces (all-ages routes and the rest), which keeps the map about
+270 KB with every layer on.
 
 **Money lost** (`planning.station_losses`). A station's rentals per hour are
 the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the

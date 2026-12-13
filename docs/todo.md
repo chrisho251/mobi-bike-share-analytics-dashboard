@@ -151,10 +151,10 @@ not yet merged)
   oak, cedar) plus hazel; maples are left out. A card lists the stations with
   the most, and the map can colour stations by them. Out of season (July to
   December) it counts every allergy tree and says which start next.
-- [ ] **Bike routes.** Draw Vancouver's bikeway network on the Riding safely
-  map and highlight the routes the city rates safe for all ages and abilities.
-- [ ] **Sights and views.** Public art, cultural spaces and parks as a map
-  layer.
+- [x] **Bike routes.** The City's bikeways on the map, all-ages routes in
+  dark blue.
+- [x] **Sights.** Parks, public art still in place, and museums, galleries
+  and theatres (latest cultural-spaces survey, 2020) on the map.
 - [ ] **Check the flowering months.** The months in `allergy.POLLEN_TREES`
   follow the order local allergists give (hazel, alder, birch, oak) and UBC's
   February-to-June season, but no month-by-month calendar for Vancouver was
@@ -165,8 +165,12 @@ not yet merged)
   measured AQHI for Metro Vancouver during the next smoke event, or switch to
   that.
 - [ ] **Update the City data now and then.** `python -m mobi.citydata`
-  downloads the trees again into `src/mobi/data/` (12 December: 20,037
-  trees).
+  downloads the trees, bike routes and sights again into `src/mobi/data/`
+  (12 December: 20,037 trees, 3,765 bike route segments, 801 sights).
+- [ ] **Map size.** With bike routes and sights on, the map is about 270 KB
+  and is sent again at every one-minute refresh. Check that it loads quickly
+  on a phone; if not, simplify the route lines or leave sights off by
+  default.
 
 **Step 2: a route planner**
 
