@@ -8,7 +8,8 @@ Two parts, one per audience, and the technical detail:
   * Plan ahead  - tomorrow's weather and expected riding, how rain changes
                   riding, the stations that lose the most money, weekday flows.
   * One station - one station's bikes and forecasts.
-* Riding safely, for riders: next-hour weather warnings for each area.
+* Riding safely, for riders: next-hour weather and air-quality warnings for
+  each area.
 * Admin - pipeline health and forecast accuracy.
 
 Run with: uv run --extra app python -m mobi.app
@@ -126,7 +127,7 @@ BIKES_INTRO = (
 )
 SAFETY_INTRO = (
     '<div class="mb-intro"><b>For riders.</b> Is it safe to ride in the next hour, and what to watch out for. '
-    "Warnings come from the weather forecast for each area of the city.</div>"
+    "Warnings come from the weather and air-quality forecasts for each area of the city.</div>"
 )
 PERCENT_COLORBAR = {
     "title": {"text": "Full (%)", "side": "right"},
@@ -709,7 +710,10 @@ SAFETY_TIPS = """<div class="mb-card"><div class="mb-card-title">Before every ri
 SAFETY_NOTE = (
     f"Weather from Open-Meteo, forecast for each of the {len(config.AREA_ANCHORS)} areas and refreshed every 10 minutes. "
     "Every station shows its area's forecast: weather models work on a grid of about 2.5 km, "
-    "so nearby stations share one anyway."
+    "so nearby stations share one anyway. "
+    "Air quality is Open-Meteo's forecast of fine particles (PM2.5), a model rather than a measurement, shown on "
+    "BC's AQHI-Plus scale (PM2.5 in µg/m³ divided by 10, rounded up). During wildfire smoke, also check the official "
+    "AQHI from Environment Canada."
 )
 
 
@@ -725,6 +729,25 @@ def area_weather() -> pd.DataFrame:
         return _fetch_weather()
     except requests.RequestException:
         logger.exception("weather forecast unavailable")
+        return pd.DataFrame()
+
+
+@queries.ttl_cache()
+def _fetch_air() -> pd.DataFrame:
+    """Downloads the area air-quality forecasts once per cycle (failures are not cached)."""
+    return safety.fetch_area_air()
+
+
+def area_air() -> pd.DataFrame:
+    """Returns the area PM2.5 forecasts, or an empty frame when they are unavailable.
+
+    The weather warnings do not depend on it: without air quality they are
+    shown as before, with no air column values.
+    """
+    try:
+        return _fetch_air()
+    except (requests.RequestException, KeyError, ValueError):
+        logger.exception("air-quality forecast unavailable")
         return pd.DataFrame()
 
 
@@ -759,6 +782,14 @@ def safety_banner(outlook: pd.DataFrame) -> str:
     )
 
 
+def _air_cell(pm25: float) -> str:
+    """Shows an AQHI-Plus value with its risk word, or a dash when unknown."""
+    index = safety.aqhi_plus(pm25)
+    if index is None:
+        return '<span class="mb-muted">–</span>'
+    return f'{index} <span class="mb-muted">{safety.air_words(index).removesuffix(" risk")}</span>'
+
+
 def area_cards(outlook: pd.DataFrame, area: str) -> str:
     """Builds a compact table of the areas and one list of what to watch for.
 
@@ -781,13 +812,14 @@ def area_cards(outlook: pd.DataFrame, area: str) -> str:
         f'<tr><td class="sf-area">{html.escape(row.area)}</td>'
         f'<td>{row.sky} · {row.temperature:.0f} °C <span class="mb-muted">(feels {row.feels_like:.0f})</span></td>'
         f'<td class="sf-num">{row.precipitation:.1f} mm</td><td class="sf-num">{row.gusts:.0f} km/h</td>'
-        f'<td>{_level_word(row.level)}</td></tr>'
+        f'<td class="sf-num">{_air_cell(row.pm2_5)}</td><td>{_level_word(row.level)}</td></tr>'
         for row in outlook.itertuples()
     )
     table = (
         '<div class="mb-card"><div class="mb-card-title">Each area, next hour</div>'
         '<table class="sf-table"><thead><tr><th>Area</th><th>Weather</th><th class="sf-num">Rain</th>'
-        f'<th class="sf-num">Gusts</th><th>Verdict</th></tr></thead><tbody>{rows}</tbody></table></div>'
+        f'<th class="sf-num">Gusts</th><th class="sf-num">Air</th><th>Verdict</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>'
     )
     # Each warning once, worst first, with the areas it applies to.
     warnings: dict[str, tuple] = {}
@@ -834,11 +866,17 @@ def hours_strip(weather: pd.DataFrame, area: str) -> str:
             f'<div class="sf-hour-time">{start:%H:%M}</div><div class="sf-hour-icon">{icon}</div>'
             f'<div class="sf-hour-temp">{row.temperature:.0f} °C</div>'
             f'<div class="sf-hour-detail">💧 {row.precipitation:.1f} mm<br>💨 {row.gusts:.0f} km/h'
-            f'{"<br>🔦 dark" if row.dark else ""}</div>'
+            f'{_air_line(row.pm2_5)}{"<br>🔦 dark" if row.dark else ""}</div>'
             f'<div class="sf-hour-level" style="color:{style["color"]}">{style["icon"]} '
             f'{safety.LEVEL_WORDS[row.level]}</div></div>'
         )
     return f'<div class="mb-card">{title}<div class="sf-hours">{"".join(tiles)}</div></div>'
+
+
+def _air_line(pm25: float) -> str:
+    """Adds an hour's AQHI-Plus to its tile, or nothing when unknown."""
+    index = safety.aqhi_plus(pm25)
+    return "" if index is None else f"<br>🫁 air {index}"
 
 
 def safety_map(outlook: pd.DataFrame, area: str) -> go.Figure | None:
@@ -860,20 +898,21 @@ def safety_map(outlook: pd.DataFrame, area: str) -> go.Figure | None:
         return None
     if stations.empty:
         return None
-    frame = stations.merge(outlook[["area", "level", "sky", "temperature", "precipitation", "gusts"]], on="area")
+    frame = stations.merge(outlook[["area", "level", "sky", "temperature", "precipitation", "gusts", "pm2_5"]], on="area")
     frame["safety"] = frame["level"].map(safety.LEVEL_WORDS)
+    frame["air"] = [str(safety.aqhi_plus(pm25) or "–") for pm25 in frame["pm2_5"]]
     colors = {safety.LEVEL_WORDS[level]: style["color"] for level, style in LEVEL_STYLE.items()}
     figure = px.scatter_map(
         frame, lat="lat", lon="lon", color="safety", color_discrete_map=colors,
         category_orders={"safety": list(dict.fromkeys(safety.LEVEL_WORDS.values()))},
         hover_name="name",
         hover_data={
-            "sky": True, "temperature": ":.0f", "precipitation": ":.1f", "gusts": ":.0f",
-            "num_bikes": True, "num_docks": True, "safety": False, "lat": False, "lon": False,
+            "sky": True, "temperature": ":.0f", "precipitation": ":.1f", "gusts": ":.0f", "air": True,
+            "num_bikes": True, "num_docks": True, "safety": False, "lat": False, "lon": False, "pm2_5": False,
         },
         labels={
             "sky": "Next hour", "temperature": "°C", "precipitation": "Rain (mm)", "gusts": "Gusts (km/h)",
-            "num_bikes": "Bikes to rent", "num_docks": "Free docks",
+            "air": "Air (AQHI-Plus)", "num_bikes": "Bikes to rent", "num_docks": "Free docks",
         },
     )
     figure.update_traces(marker={"size": 12, "opacity": 0.9})
@@ -895,7 +934,7 @@ def refresh_safety(area: str) -> tuple:
     Returns:
         The banner, the area cards, the hourly strip and the map.
     """
-    weather = area_weather()
+    weather = safety.add_air(area_weather(), area_air())
     outlook = safety.area_outlook(weather, utcnow()) if not weather.empty else pd.DataFrame()
     return safety_banner(outlook), area_cards(outlook, area), hours_strip(weather, area), safety_map(outlook, area)
 

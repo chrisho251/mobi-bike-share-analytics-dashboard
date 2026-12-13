@@ -11,10 +11,16 @@ warnings stay up even when the database is unavailable, and they cost none
 of Neon's free quota. One request covers every area and is cached for ten
 minutes, far inside Open-Meteo's free limit.
 
-Everything except fetch_area_weather is pure: it takes DataFrames and returns
-DataFrames or text.
+Air quality comes from Open-Meteo's air-quality forecast (a model, not a
+measurement) for the same areas, in a second request. Its fine particles
+(PM2.5) are shown on BC's AQHI-Plus scale, the scale BC uses for wildfire
+smoke: the hourly PM2.5 in µg/m³ divided by 10 and rounded up.
+
+Everything except fetch_area_weather and fetch_area_air is pure: it takes
+DataFrames and returns DataFrames or text.
 """
 
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -62,6 +68,10 @@ ICE_CELSIUS = 1.0
 COLD_FEELS_LIKE = -5.0
 HOT_CELSIUS = 30.0
 FOG_METRES = 1000
+# AQHI-Plus bands, as BC words them: 1–3 low, 4–6 moderate, 7–10 high,
+# above 10 very high.
+AIR_MODERATE, AIR_HIGH, AIR_VERY_HIGH = 4, 7, 11
+AIR_WORDS = [(AIR_VERY_HIGH, "very high risk"), (AIR_HIGH, "high risk"), (AIR_MODERATE, "moderate risk"), (1, "low risk")]
 
 # WMO weather codes as Open-Meteo returns them.
 THUNDER_CODES = {95, 96, 99}
@@ -149,6 +159,84 @@ def fetch_area_weather() -> pd.DataFrame:
     return parse_forecast(fetch_json(config.WEATHER_URL, params, retries=2), areas)
 
 
+def aqhi_plus(pm25: float | None) -> int | None:
+    """Converts an hourly PM2.5 reading to BC's AQHI-Plus.
+
+    Args:
+        pm25: Fine particles in µg/m³, or None or NaN when unknown.
+
+    Returns:
+        The index (1 or more), or None when the reading is unknown.
+    """
+    if pm25 is None or pd.isna(pm25):
+        return None
+    return max(1, math.ceil(pm25 / 10))
+
+
+def air_words(index: int) -> str:
+    """Words an AQHI-Plus value, e.g. "moderate risk"."""
+    return next(words for low, words in AIR_WORDS if index >= low)
+
+
+def parse_air(payload: list[dict] | dict, areas: list[str]) -> pd.DataFrame:
+    """Converts Open-Meteo's air-quality answer for several locations into one table.
+
+    Args:
+        payload: The JSON answer, one entry per location in the order
+            requested (a single location comes back as one object).
+        areas: The area names, in the same order as the locations.
+
+    Returns:
+        One row per area and hour: area, time (naive UTC) and pm2_5 (µg/m³).
+    """
+    if isinstance(payload, dict):
+        payload = [payload]
+    frames = [
+        pd.DataFrame({"area": area, "time": pd.to_datetime(location["hourly"]["time"]),
+                      "pm2_5": location["hourly"]["pm2_5"]})
+        for area, location in zip(areas, payload)
+    ]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["area", "time", "pm2_5"])
+
+
+def fetch_area_air() -> pd.DataFrame:
+    """Downloads the next hours of PM2.5 for every area in one request.
+
+    Returns:
+        Output of parse_air for config.AREA_ANCHORS.
+
+    Raises:
+        requests.RequestException: If Open-Meteo cannot be reached.
+    """
+    areas = list(config.AREA_ANCHORS)
+    params = {
+        "latitude": ",".join(f"{lat:.4f}" for lat, _ in config.AREA_ANCHORS.values()),
+        "longitude": ",".join(f"{lon:.4f}" for _, lon in config.AREA_ANCHORS.values()),
+        "hourly": "pm2_5",
+        "forecast_hours": FORECAST_HOURS,
+        "timezone": "GMT",
+    }
+    return parse_air(fetch_json(config.AIR_QUALITY_URL, params, retries=2), areas)
+
+
+def add_air(weather: pd.DataFrame, air: pd.DataFrame) -> pd.DataFrame:
+    """Adds each area's hourly PM2.5 to its weather.
+
+    Args:
+        weather: Output of parse_forecast.
+        air: Output of parse_air; may be empty when air quality is unavailable.
+
+    Returns:
+        The weather with a pm2_5 column (NaN where it is unknown).
+    """
+    if weather.empty:
+        return weather
+    weather = weather.drop(columns="pm2_5", errors="ignore")
+    if air.empty:
+        return weather.assign(pm2_5=float("nan"))
+    return weather.merge(air[["area", "time", "pm2_5"]], on=["area", "time"], how="left")
+
+
 def next_hour(weather: pd.DataFrame, now: datetime) -> pd.DataFrame:
     """Sums up each area's weather over the next 60 minutes.
 
@@ -161,8 +249,8 @@ def next_hour(weather: pd.DataFrame, now: datetime) -> pd.DataFrame:
         now: The current time (naive UTC).
 
     Returns:
-        One row per area with the columns of COLUMNS, plus dark (True if it is
-        dark at some point of the hour).
+        One row per area with the columns of COLUMNS, plus pm2_5 (NaN when
+        unknown) and dark (True if it is dark at some point of the hour).
     """
     if weather.empty:
         return pd.DataFrame()
@@ -181,8 +269,11 @@ def _worst(rows: pd.DataFrame, by: str) -> pd.DataFrame:
         by: The column to group on ("area" or "time").
 
     Returns:
-        One row per group with the columns of COLUMNS and dark.
+        One row per group with the columns of COLUMNS, pm2_5 (NaN when
+        unknown) and dark.
     """
+    if "pm2_5" not in rows:
+        rows = rows.assign(pm2_5=float("nan"))
     rows = rows.assign(severity=rows["code"].map(_code_severity))
     worst = rows.groupby(by).agg(
         temperature=("temperature", "min"),
@@ -193,6 +284,7 @@ def _worst(rows: pd.DataFrame, by: str) -> pd.DataFrame:
         gusts=("gusts", "max"),
         visibility=("visibility", "min"),
         is_day=("is_day", "min"),
+        pm2_5=("pm2_5", "max"),
     )
     worst["code"] = rows.sort_values("severity").groupby(by)["code"].last()
     worst["dark"] = worst["is_day"] == 0
@@ -259,6 +351,7 @@ def alerts(hour: pd.Series) -> list[Alert]:
     if hour["temperature"] >= HOT_CELSIUS:
         found.append(Alert(CAUTION, "🥵", "Hot",
                            "Drink water, ride at an easy pace and rest in the shade."))
+    found.extend(air_alerts(hour.get("pm2_5")))
     if hour["feels_like"] <= COLD_FEELS_LIKE:
         found.append(Alert(INFO, "🧤", "Cold",
                            f"Feels like {hour['feels_like']:.0f} °C. Wear gloves and cover your ears."))
@@ -270,6 +363,37 @@ def alerts(hour: pd.Series) -> list[Alert]:
                            "Turn your lights on and wear something bright so drivers see you."))
     # Worst first; "good" ranks with the tips, so it stays ahead of them.
     return sorted(found, key=lambda alert: -max(LEVELS.index(alert.level), LEVELS.index(INFO)))
+
+
+def air_alerts(pm25: float | None) -> list[Alert]:
+    """Words the air-quality warning for one hour, following BC's AQHI advice.
+
+    Riding is a strenuous activity in the AQHI's terms. A moderate index is a
+    tip for people with asthma or a heart or lung condition; high asks
+    everyone to ride gently; very high (usually wildfire smoke) asks everyone
+    to put off hard riding.
+
+    Args:
+        pm25: The hour's PM2.5 in µg/m³, or None or NaN when unknown.
+
+    Returns:
+        No warning for a low or unknown index, otherwise one.
+    """
+    index = aqhi_plus(pm25)
+    if index is None or index < AIR_MODERATE:
+        return []
+    scale = f"Air quality {index} on BC's AQHI-Plus scale ({air_words(index)})"
+    if index >= AIR_VERY_HIGH:
+        return [Alert(DANGER, "🫁", "Very poor air",
+                      f"{scale}, usually wildfire smoke. Put off hard riding or take transit; "
+                      "people with asthma or a heart or lung condition should avoid it.")]
+    if index >= AIR_HIGH:
+        return [Alert(CAUTION, "🫁", "Poor air",
+                      f"{scale}. Ride gently and cut the ride short if you cough or your throat hurts. "
+                      "People with asthma or a heart or lung condition should put off hard riding.")]
+    return [Alert(INFO, "🫁", "Moderate air",
+                  f"{scale}. Fine for most riders; people with asthma or a heart or lung condition "
+                  "should take it easy if they notice symptoms.")]
 
 
 def worst_level(found: list[Alert]) -> str:

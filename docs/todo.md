@@ -137,13 +137,14 @@ data that do not change are kept as files in the repository, and live data
 are fetched and cached the way the weather warnings are, so Neon's quota is
 not touched. The order is the build order.
 
-**Step 1: on the Riding safely tab, with free data only**
+**Step 1: on the Riding safely tab, with free data only** (built 12 December,
+not yet merged)
 
-- [ ] **Air quality.** Add a PM2.5 warning per area to `safety.py`, from
-  Open-Meteo's free air-quality API (same six area points, same cache). Show
-  it as BC's AQHI-Plus, the hourly PM2.5 divided by 10 and rounded up (from
-  the literature review). Environment Canada's official AQHI for Metro
-  Vancouver is a free alternative.
+- [x] **Air quality.** `safety.py` adds Open-Meteo's PM2.5 for each area (same
+  area points, same 10-minute cache) as BC's AQHI-Plus, the hourly PM2.5
+  divided by 10 and rounded up. It shows in the area table, the hourly tiles
+  and the map, and warns from 4 (a tip for people with asthma or a heart or
+  lung condition), 7 (ride gently) and above 10 (dangerous).
 - [ ] **Hay fever.** Count the allergy-causing street trees near each station
   from Vancouver's public tree inventory, and warn when they are in flower
   (alder from about January, birch, oak and plane trees in spring). The
@@ -154,6 +155,10 @@ not touched. The order is the build order.
   map and highlight the routes the city rates safe for all ages and abilities.
 - [ ] **Sights and views.** Public art, cultural spaces and parks as a map
   layer.
+- [ ] **Air quality is a model.** Open-Meteo's PM2.5 for North America comes
+  from a global model on a coarse grid. Compare it with Environment Canada's
+  measured AQHI for Metro Vancouver during the next smoke event, or switch to
+  that.
 
 **Step 2: a route planner**
 

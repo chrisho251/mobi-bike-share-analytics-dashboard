@@ -12,6 +12,7 @@ It has four layers, each a single responsibility.
 |---|---|---|
 | Mobi GBFS 2.3 feed (`gbfs.kappa.fifteen.eu`) | `station_status`: bikes and free docks per station; `station_information`: name, location, capacity | status every 10 min; station metadata hourly |
 | Open-Meteo forecast API | Hourly temperature, precipitation and wind for downtown Vancouver, one day back and two days ahead | hourly |
+| Open-Meteo forecast and air-quality APIs (dashboard only) | The next 12 hours of weather and PM2.5 for each area, for the riding warnings | every 10 min, cached |
 
 Weather and station metadata change slowly, so they are fetched at most once
 per hour. This also keeps the shared GitHub runner IPs under Open-Meteo's
@@ -109,7 +110,7 @@ above the tabs applies to all of them:
 |---|---|---|
 | Bike inventory › Right now | headline numbers (no bikes, no free docks, money lost today, bikes to move next hour); station map by state (no bikes, few bikes, OK, few free docks, no free docks), filterable; next five van loads; tomorrow's plan. "Full list of bike moves, and settings": summary, all van loads, stations expected to run out. Controls: map filter, problem, van capacity, van loads possible | operations staff |
 | Bike inventory › Plan ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by money lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
-| Riding safely | next-hour verdict for the city; per-area weather and warnings; station map coloured by its area's verdict; the next 8 hours; riding tips | riders |
+| Riding safely | next-hour verdict for the city; per-area weather, air quality and warnings; station map coloured by its area's verdict; the next 8 hours; riding tips | riders |
 | Bike inventory › One station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
 | Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
 
@@ -122,6 +123,12 @@ gusts from 40 km/h (dangerous from 60), fog under 1 km visibility,
 thunderstorms and freezing rain (dangerous), heat from 30 °C, darkness. The
 worst warning sets the area's verdict. The forecast does not go through the
 database: it costs no Neon quota and stays up when the database is down.
+
+A second Open-Meteo request returns PM2.5 for the same areas, from its
+air-quality model. It is shown on BC's AQHI-Plus scale (PM2.5 in µg/m³ divided
+by 10, rounded up): 4 to 6 adds a tip for people with asthma or a heart or lung
+condition, 7 to 10 asks riders to ride gently, above 10 (usually wildfire
+smoke) is dangerous. Without it, the weather warnings work as before.
 
 **Money lost** (`planning.station_losses`). A station's rentals per hour are
 the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the

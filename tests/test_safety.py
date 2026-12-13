@@ -140,3 +140,69 @@ def test_dashboard_cards_put_the_worst_area_first():
 
     assert cards.index("Kitsilano") < cards.index("Downtown")
     assert "Avoid riding if you can" in cards
+
+
+@pytest.mark.parametrize(
+    "pm25, index", [(0.0, 1), (4.9, 1), (10.0, 1), (10.1, 2), (35.0, 4), (70.0, 7), (100.0, 10), (100.5, 11)]
+)
+def test_aqhi_plus_is_pm25_divided_by_ten_rounded_up(pm25, index):
+    assert safety.aqhi_plus(pm25) == index
+
+
+def test_unknown_pm25_has_no_index_and_no_warning():
+    assert safety.aqhi_plus(None) is None
+    assert safety.aqhi_plus(float("nan")) is None
+    assert _titles(safety.alerts(_hour(pm2_5=float("nan")))) == ["Good riding weather"]
+
+
+@pytest.mark.parametrize(
+    "pm25, title, level",
+    [
+        (35.0, "Moderate air", safety.INFO),
+        (65.0, "Poor air", safety.CAUTION),
+        (150.0, "Very poor air", safety.DANGER),
+    ],
+)
+def test_air_quality_gets_its_warning(pm25, title, level):
+    found = safety.alerts(_hour(pm2_5=pm25))
+
+    assert title in _titles(found)
+    assert safety.worst_level(found) == level
+
+
+def test_clean_air_adds_no_warning():
+    assert _titles(safety.alerts(_hour(pm2_5=12.0))) == ["Good riding weather"]
+
+
+def test_add_air_joins_pm25_by_area_and_hour():
+    weather = pd.concat([
+        _weather("Downtown", [("2026-12-06 22:00", {}), ("2026-12-06 23:00", {})]),
+        _weather("Kitsilano", [("2026-12-06 22:00", {})]),
+    ])
+    payload = [
+        {"hourly": {"time": ["2026-12-06T22:00", "2026-12-06T23:00"], "pm2_5": [5.0, 80.0]}},
+        {"hourly": {"time": ["2026-12-06T22:00"], "pm2_5": [None]}},
+    ]
+
+    joined = safety.add_air(weather, safety.parse_air(payload, ["Downtown", "Kitsilano"]))
+
+    assert joined["pm2_5"].tolist()[:2] == [5.0, 80.0]
+    assert pd.isna(joined["pm2_5"].iloc[2])
+
+
+def test_without_air_quality_the_weather_warnings_still_work():
+    weather = _weather("Downtown", [("2026-12-06 22:00", {"precipitation": 1.0, "code": 61})])
+
+    outlook = safety.area_outlook(safety.add_air(weather, pd.DataFrame()), NOW)
+
+    assert outlook.loc[0, "level"] == safety.CAUTION
+    assert pd.isna(outlook.loc[0, "pm2_5"])
+
+
+def test_next_hour_keeps_the_worse_air_of_the_two_hours():
+    weather = _weather("Downtown", [
+        ("2026-12-06 22:00", {"pm2_5": 8.0}),
+        ("2026-12-06 23:00", {"pm2_5": 75.0}),
+    ])
+
+    assert safety.next_hour(weather, NOW).loc[0, "pm2_5"] == 75.0
