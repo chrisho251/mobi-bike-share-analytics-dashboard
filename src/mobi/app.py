@@ -11,6 +11,8 @@ Two parts, one per audience, and the technical detail:
 * Riding safely, for riders: next-hour weather and air-quality warnings for
   each area, allergy trees in flower near each station, bike routes and
   sights on the map.
+* Plan a ride, for riders: routes between two stations compared by bike
+  routes, busy streets, allergy trees in flower and sights.
 * Admin - pipeline health and forecast accuracy.
 
 Run with: uv run --extra app python -m mobi.app
@@ -21,7 +23,7 @@ import html
 import logging
 import math
 import os
-from functools import wraps
+from functools import cache, wraps
 
 import gradio as gr
 import pandas as pd
@@ -31,7 +33,7 @@ import requests
 from plotly.subplots import make_subplots
 from sqlalchemy.exc import SQLAlchemyError
 
-from mobi import accuracy, actions, allergy, citydata, config, forecast, planning, queries, safety
+from mobi import accuracy, actions, allergy, citydata, config, forecast, planning, queries, routes, safety
 from mobi.accuracy import ALL_AREAS, CUSTOM_PERIOD, PERIODS
 from mobi.ingest import utcnow
 from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
@@ -1131,6 +1133,215 @@ def refresh_safety(area: str, colour_by: str = COLOUR_WEATHER, layers: list[str]
     )
 
 
+# ------------------------------------------------------------------ Plan a ride
+
+RIDE_INTRO = (
+    '<div class="mb-intro mb-intro-ride"><b>For riders.</b> Pick two stations to compare ways to ride between '
+    "them: the calmest, the most direct, past the fewest allergy trees in flower, and the most scenic. "
+    "The area filter at the top does not apply here.</div>"
+)
+RIDE_COLORS = {
+    routes.CALM: "#1f5fa8", routes.DIRECT: "#6b7280", routes.LOW_POLLEN: "#2e8b57", routes.SCENIC: "#d65fa8",
+}
+RIDE_DEFAULTS = ("Science World", "Stanley Park - Vancouver Aquarium")
+RIDE_NOTE = (
+    f"Routes are planned on the City of Vancouver's streets, roads it does not run (such as Stanley Park Drive and "
+    f"the bridges) and its bike routes, including the Seawall. Busy streets are arterials and collectors without a "
+    f"bike route: there is no free live traffic feed for Vancouver, so the type of street stands in for traffic. "
+    f"Times assume an easy {routes.SPEED_KMH:.0f} km/h and do not count hills or traffic lights. One-way streets "
+    f"are known but not their direction, so calm routes avoid them; follow the signs. Trees in flower are counted "
+    f"within {routes.TREE_REACH_M:.0f} m of the route from the City's tree inventory (mostly street trees), and "
+    f"sights within {routes.SIGHT_REACH_M:.0f} m. UBC's campus roads are not in the City's data, so rides to or "
+    f"from UBC stations cannot be planned yet. {citydata.ATTRIBUTION}"
+)
+
+
+@cache
+def ride_network() -> routes.Network:
+    """Builds the routing network once per process (about a second)."""
+    return routes.build_network(citydata.streets(), citydata.bikeways(), citydata.allergy_trees(), citydata.sights())
+
+
+def ride_choices() -> tuple:
+    """Fills both station pickers, with a ride along the Seawall chosen to start with."""
+    names = sorted(queries.station_list()["name"].unique())
+    first, second = (name if name in names else None for name in RIDE_DEFAULTS)
+    if first is None or second is None:
+        first, second = (names[:2] + [None, None])[:2]
+    return gr.update(choices=names, value=first), gr.update(choices=names, value=second)
+
+
+def _ride_message(text: str) -> str:
+    """A card with one sentence, for when no ride can be shown."""
+    return f'<div class="mb-card"><p class="sf-lead">{html.escape(text)}</p></div>'
+
+
+def _next_hour(outlook: pd.DataFrame, areas: list[str]) -> str:
+    """Says what the next hour looks like at both ends of a ride."""
+    if outlook.empty:
+        return ""
+    parts = []
+    for area in dict.fromkeys(areas):
+        rows = outlook[outlook["area"] == area]
+        if not rows.empty:
+            row = rows.iloc[0]
+            parts.append(
+                f"<li>{html.escape(area)}: {_level_word(row.level)} {row.sky} · air {_air_cell(row.pm2_5)}</li>"
+            )
+    return f'<div class="sf-sub">Next hour</div><ul class="sf-alerts">{"".join(parts)}</ul>' if parts else ""
+
+
+def ride_card(
+    network: routes.Network, found: list[routes.Route], start: str, end: str,
+    in_flower: list[str], month: int, outlook_line: str,
+) -> str:
+    """Compares the planned routes in a table.
+
+    Args:
+        network: Output of ride_network.
+        found: Output of routes.plan, at least one route.
+        start: Name of the first station.
+        end: Name of the second station.
+        in_flower: Genera in flower now.
+        month: The current month, 1 to 12.
+        outlook_line: Output of _next_hour.
+
+    Returns:
+        An HTML card.
+    """
+    rows = []
+    for route in found:
+        names = " and ".join(route.profiles)
+        why = routes.PROFILE_WHY[route.profiles[0]]
+        via = ", ".join(html.escape(name) for name in routes.via(network, route))
+        warning = (
+            f'<div class="rd-warn">⚠️ {route.one_way:,.0f} m on one-way streets: check the direction, '
+            f"or walk the bike.</div>" if route.one_way >= 50 else ""
+        )
+        bike = route.share(routes.ALL_AGES) + route.share(routes.BIKE_ROUTE)
+        trees = sum(route.trees.values())
+        tree_cell = "–" if not in_flower else f"{trees}" + (
+            f'<div class="rd-small">{allergy.names(sorted(route.trees, key=route.trees.get, reverse=True)[:2])}</div>'
+            if trees else ""
+        )
+        rows.append(
+            f'<tr><td class="rd-route"><span class="rd-swatch" style="background:{RIDE_COLORS[route.profiles[0]]}">'
+            f"</span><b>{names}</b><div class=\"rd-small\">{why[0].upper() + why[1:]}."
+            f'{f" Via {via}." if via else ""}</div>{warning}</td>'
+            f'<td class="sf-num">{route.length / 1000:.1f} km<div class="rd-small">{route.minutes:.0f} min</div></td>'
+            f'<td class="sf-num">{bike:.0%}<div class="rd-small">{route.share(routes.ALL_AGES):.0%} all ages</div></td>'
+            f'<td class="sf-num">{route.share(routes.BUSY):.0%}</td><td class="sf-num">{tree_cell}</td>'
+            f'<td class="sf-num">{len(route.sights)}</td></tr>'
+        )
+    if in_flower:
+        trees_note = f"Usually in flower now: {allergy.names(in_flower)}."
+    else:
+        trees_note = (
+            f"No allergy trees flower in {calendar.month_name[month]}, so there is no route around them; "
+            f"it returns when the first trees flower."
+        )
+    return (
+        f'<div class="mb-card"><div class="mb-card-title">{html.escape(start)} → {html.escape(end)}</div>'
+        f"{outlook_line}"
+        '<table class="sf-table rd-table"><thead><tr><th>Route</th><th class="sf-num">Length</th>'
+        '<th class="sf-num">On bike routes</th><th class="sf-num">On busy streets</th>'
+        '<th class="sf-num">Trees in flower</th><th class="sf-num">Sights</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table>'
+        f'<p class="mb-note">{trees_note} Trees in flower within {routes.TREE_REACH_M:.0f} m of the route and '
+        f"sights within {routes.SIGHT_REACH_M:.0f} m. When two ways of choosing agree, they share one row.</p></div>"
+    )
+
+
+def ride_map(network: routes.Network, found: list[routes.Route], ends: pd.DataFrame) -> go.Figure:
+    """Draws the planned routes, the sights near them and the two stations.
+
+    Args:
+        network: Output of ride_network.
+        found: Output of routes.plan, at least one route; the first is drawn on top.
+        ends: The two stations, with name, lat and lon.
+
+    Returns:
+        A Plotly map.
+    """
+    traces = []
+    near = sorted({sight for route in found for sight in route.sights})
+    sights = network.sights.iloc[near]
+    for kind in citydata.SIGHT_KINDS:
+        rows = sights[sights["kind"] == kind]
+        if not rows.empty:
+            traces.append(go.Scattermap(
+                lat=rows["lat"], lon=rows["lon"], mode="markers", name=kind,
+                marker={"size": 7, "color": SIGHT_COLORS[kind], "opacity": 0.7},
+                text=rows["name"], customdata=rows["detail"],
+                hovertemplate="<b>%{text}</b><br>%{customdata}<extra></extra>",
+            ))
+    for order, route in reversed(list(enumerate(found))):
+        name = " and ".join(route.profiles)
+        traces.append(go.Scattermap(
+            lon=[lon for lon, _ in route.line], lat=[lat for _, lat in route.line], mode="lines", name=name,
+            line={"color": RIDE_COLORS[route.profiles[0]], "width": 6 if order == 0 else 4},
+            hovertemplate=f"<b>{html.escape(name)}</b><br>{route.length / 1000:.1f} km, {route.minutes:.0f} min<extra></extra>",
+            legendrank=order,
+        ))
+    traces.append(go.Scattermap(
+        lat=ends["lat"], lon=ends["lon"], mode="markers", name="Stations", showlegend=False,
+        marker={"size": 16, "color": INK}, text=ends["name"], hovertemplate="<b>%{text}</b><extra></extra>",
+    ))
+    points = pd.DataFrame(
+        [(lat, lon) for route in found for lon, lat in route.line], columns=["lat", "lon"]
+    )
+    figure = go.Figure(data=traces)
+    figure.update_layout(
+        height=520, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        # The map column is about 480 px wide, and the legend takes some of the height.
+        map={"style": "carto-positron", **map_view(points, ALL_AREAS, width=440, height=440)},
+        legend={"orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)", "title_text": ""},
+        font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 14},
+    )
+    return figure
+
+
+def plan_ride(start: str | None, end: str | None) -> tuple:
+    """Plans and compares the rides between two stations.
+
+    Args:
+        start: Name of the first station.
+        end: Name of the second station.
+
+    Returns:
+        The comparison card and the map (None when no ride can be shown).
+    """
+    if not start or not end:
+        return _ride_message("Choose two stations."), None
+    if start == end:
+        return _ride_message("Choose two different stations."), None
+    stations = queries.station_list().drop_duplicates("name").set_index("name")
+    if start not in stations.index or end not in stations.index:
+        return _ride_message("One of these stations is no longer in the station list."), None
+    network = ride_network()
+    month = _local(utcnow()).month
+    in_flower = allergy.in_flower(month)
+    points = {name: (stations.at[name, "lon"], stations.at[name, "lat"]) for name in (start, end)}
+    found = routes.plan(network, points[start], points[end], in_flower)
+    if not found:
+        cut_off = [name for name in (start, end) if network.reach(*points[name]) is None]
+        if cut_off:
+            return _ride_message(
+                f"{' and '.join(cut_off)} {'is' if len(cut_off) == 1 else 'are'} more than "
+                f"{routes.STATION_REACH_M:.0f} m from the City's streets, so this ride cannot be planned yet. "
+                "UBC's campus roads are not in the City's data."
+            ), None
+        return _ride_message("No route was found between these stations."), None
+    weather = safety.add_air(area_weather(), area_air())
+    outlook = safety.area_outlook(weather, utcnow()) if not weather.empty else pd.DataFrame()
+    outlook_line = _next_hour(outlook, [stations.at[start, "area"], stations.at[end, "area"]])
+    ends = stations.loc[[start, end], ["lat", "lon"]].reset_index()
+    return (
+        ride_card(network, found, start, end, in_flower, month, outlook_line),
+        ride_map(network, found, ends),
+    )
+
+
 # ------------------------------------------------------------ Forecast Accuracy
 
 
@@ -1867,6 +2078,7 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .mb-intro {{font-size: 17px; color: {INK}; background: white; border-radius: 14px; padding: 12px 18px;
             border-left: 6px solid {ORANGE}; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);}}
 .mb-intro-safety {{border-left-color: #1f8a4c;}}
+.mb-intro-ride {{border-left-color: #1f5fa8;}}
 .mb-kpis {{display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px;}}
 .mb-kpi {{background: white; border-radius: 16px; padding: 18px 20px;
           box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08), 0 6px 16px rgba(16, 24, 40, 0.04);}}
@@ -1930,6 +2142,13 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .sf-hour-temp {{font-size: 18px; font-weight: 600; color: {INK};}}
 .sf-hour-detail {{font-size: 13px; color: {MUTED}; margin: 4px 0;}}
 .sf-hour-level {{font-size: 13px; font-weight: 700;}}
+.gradio-container .rd-table td.rd-route {{white-space: normal; min-width: 240px;}}
+.rd-table th {{white-space: normal;}}
+.rd-table td {{vertical-align: top;}}
+.rd-swatch {{display: inline-block; width: 22px; height: 6px; border-radius: 3px; margin-right: 8px;
+             vertical-align: middle;}}
+.rd-small {{font-size: 13px; color: {MUTED}; white-space: normal;}}
+.rd-warn {{font-size: 13px; color: #8a5a00; margin-top: 2px;}}
 """
 
 # Force the light theme: the custom cards are designed for a white page.
@@ -2048,6 +2267,19 @@ def build_app() -> gr.Blocks:
             safety_hours = gr.HTML()
             gr.HTML(f'<p class="mb-note">{SAFETY_NOTE}</p>')
 
+        with gr.Tab("🗺️ Plan a ride · for riders", elem_classes="mb-part") as ride_tab:
+            gr.HTML(RIDE_INTRO)
+            with gr.Row(equal_height=True):
+                ride_from = gr.Dropdown(choices=[], label="From station")
+                ride_to = gr.Dropdown(choices=[], label="To station")
+                ride_swap = gr.Button("⇄ Swap", scale=0, min_width=110)
+            with gr.Row():
+                with gr.Column(scale=3):
+                    ride_html = gr.HTML()
+                with gr.Column(scale=2):
+                    ride_plot = gr.Plot(show_label=False)
+            gr.HTML(f'<p class="mb-note">{RIDE_NOTE}</p>')
+
         with gr.Tab("⚙️ Admin") as admin_tab:
             gr.Markdown(
                 "**Is the pipeline healthy?** Green tiles need no action; amber and red "
@@ -2112,6 +2344,13 @@ def build_app() -> gr.Blocks:
         period.change(
             lambda value: [gr.update(visible=value == CUSTOM_PERIOD)] * 2, inputs=period, outputs=[start, end]
         )
+        # The ride planner runs when a station is picked, not every minute.
+        demo.load(_guarded(ride_choices, 2), outputs=[ride_from, ride_to])
+        plan = _guarded(plan_ride, 2)
+        for ride_picker in (ride_from, ride_to):
+            ride_picker.change(plan, inputs=[ride_from, ride_to], outputs=[ride_html, ride_plot], show_progress="minimal")
+        ride_swap.click(lambda first, second: (second, first), inputs=[ride_from, ride_to], outputs=[ride_from, ride_to])
+        ride_tab.select(None, js=RESIZE_PLOTS)
         choose = _guarded(station_choices, 1)
         demo.load(choose, inputs=[area, picker], outputs=picker)
         area.change(choose, inputs=[area, picker], outputs=picker)

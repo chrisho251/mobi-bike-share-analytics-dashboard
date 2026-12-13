@@ -165,37 +165,60 @@ not yet merged)
   measured AQHI for Metro Vancouver during the next smoke event, or switch to
   that.
 - [ ] **Update the City data now and then.** `python -m mobi.citydata`
-  downloads the trees, bike routes and sights again into `src/mobi/data/`
-  (12 December: 20,037 trees, 3,765 bike route segments, 801 sights).
+  downloads the trees, bike routes, sights and streets again into
+  `src/mobi/data/` (13 December: 20,037 trees, 3,765 bike route segments,
+  801 sights, 17,908 street blocks).
 - [ ] **Map size.** With bike routes and sights on, the map is about 270 KB
   and is sent again at every one-minute refresh. Check that it loads quickly
   on a phone; if not, simplify the route lines or leave sights off by
   default.
 
-**Step 2: a route planner**
+**Step 2: a route planner** (built 13 December, not yet merged)
 
-- [ ] **Plan a ride between two stations.** Four features describe a route
-  (the trees along it, bike lanes, quiet streets, sights on the way), and the
-  dashboard cannot plan one yet. A free cycling router such as
-  OpenRouteService (free key) gives two or three routes; score each by
-  allergy trees within about 15 m in season, share on all-ages bikeways, air
-  quality and sights within 100 m.
-- [ ] **Traffic.** No free live traffic feed for Vancouver was found; TomTom,
-  HERE and Google sell one. Until there is a decision, prefer quiet streets
-  using the bikeways' speed limits and street types.
+- [x] **Plan a ride between two stations.** A "Plan a ride" tab. `routes.py`
+  plans on the City's own streets and bike routes, so no routing service, key
+  or extra licence is needed (OpenRouteService was the plan). It compares up
+  to four routes (calmest, most direct, fewest allergy trees in flower, most
+  scenic) by length, time, share on bike routes and on busy streets, trees in
+  flower within 15 m and sights within 100 m, and shows the next hour's
+  verdict and air quality at both ends.
+- [x] **Traffic.** No free live traffic feed for Vancouver was found; TomTom,
+  HERE and Google sell one. Busy streets (arterials and collectors without a
+  bike route) stand in for traffic, and the calmest route avoids them.
+- [ ] **Recommend a route from the rider's preferences.** The tab shows up to
+  four fixed routes and marks none. Let riders say what matters (avoid busy
+  streets, hay fever, scenery, how much longer than the direct route they
+  accept), combine that into one set of costs in `routes.py`, and mark that
+  route "Recommended for you". The AI guide (step 3) would then turn a
+  sentence into these same preferences.
+- [ ] **UBC.** The City's data stops at the campus, so the 17 UBC stations
+  cannot be routed. OpenStreetMap has the campus roads (ODbL licence: credit,
+  and share-alike for a changed copy of the data).
+- [ ] **One-way streets.** The City lists 314 one-way blocks but not their
+  direction, so calm routes avoid them and the card warns about them on the
+  others. OpenStreetMap has the direction.
+- [ ] **Hills.** Not counted, and Vancouver has steep ones (Cambie, Main,
+  Burrard south of the bridge). The City's `elevation-points` dataset could
+  give each block a slope.
+- [ ] **Check the route weights with riders.** The costs in `routes.py` (busy
+  street 2.5 times a bike route, 30 m per tree in flower, scenic ways 40 %
+  cheaper) are first guesses. The scenic route rarely takes the long way
+  along the whole Seawall, because 40 % does not make up for the distance.
 
 **Step 3: an AI guide**
 
 - [ ] **Answer "which route from A to B is more pleasant?"** Claude, calling
-  the route scorer, weather and air-quality checks as tools. Needs the route
-  planner first, and an API key that costs money for each question.
+  the route planner (`routes.plan`), weather and air-quality checks as tools.
+  The planner is built (step 2); this still needs an Anthropic API key, which
+  costs money for each question.
 
 **Before a company takes it over**
 
 - [ ] **Licences for commercial use** (Chris's data-source check). The City of
   Vancouver's open data and Environment Canada's data allow commercial use
   with credit. Open-Meteo's free plan is non-commercial only, which already
-  applies to the weather warnings. OpenRouteService's terms are not checked.
+  applies to the weather warnings. The route planner uses only the City's
+  data, so it adds no new licence.
 
 ### More statistics
 

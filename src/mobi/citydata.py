@@ -1,4 +1,4 @@
-"""City of Vancouver open data for the rider features: trees, bike routes, sights.
+"""City of Vancouver open data for the rider features: trees, bike routes, sights, streets.
 
 These datasets change a few times a year at most, so they are downloaded once
 with `python -m mobi.citydata` and kept as small files in src/mobi/data/. The
@@ -15,6 +15,7 @@ Everything except the download functions and main is pure.
 import csv
 import json
 import logging
+import math
 from functools import cache
 from pathlib import Path
 
@@ -29,6 +30,7 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 TREES_FILE = DATA_DIR / "allergy_trees.csv"
 BIKEWAYS_FILE = DATA_DIR / "bikeways.json"
 SIGHTS_FILE = DATA_DIR / "sights.csv"
+STREETS_FILE = DATA_DIR / "streets.json"
 
 API = "https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets"
 ATTRIBUTION = "Contains information licensed under the Open Government Licence – Vancouver."
@@ -39,6 +41,12 @@ SIGHT_KINDS = [PARK, ART, CULTURE]
 CULTURE_TYPES = ("Museum/Gallery", "Theatre/Performance")
 
 DECIMALS = 5  # about 1 m, more than enough for a map
+SIMPLIFY_M = 2.0  # street lines drop points that move them by less than this
+
+# Roads outside the City's network that riders cannot use or that leave the city.
+NO_BIKES = {"TRANS CANADA HIGHWAY", "CASSIAR CONNECTOR", "ARTHUR LAING BRIDGE"}
+# Street uses that are not open to traffic.
+NOT_OPEN = {"Closed", "Leased"}
 
 
 def _export(dataset: str, **params) -> list[dict]:
@@ -81,8 +89,10 @@ def parse_bikeways(features: list[dict]) -> list[dict]:
 
     Returns:
         One dict per segment: type (e.g. "Protected Bike Lanes"), aaa (True
-        when the City rates it comfortable for all ages and abilities), street
-        and line (a list of [lon, lat] points).
+        when the City rates it comfortable for all ages and abilities), route
+        (the bike route's name, such as "Seaside"), street, segment (the street it runs on: "Residential", "Arterial",
+        "Off-street" and so on), one_way (True when bikes may ride it one way
+        only) and line (a list of [lon, lat] points).
     """
     lines = []
     for feature in features:
@@ -93,10 +103,83 @@ def parse_bikeways(features: list[dict]) -> list[dict]:
         lines.append({
             "type": properties.get("bikeway_type") or "Bike route",
             "aaa": properties.get("aaa_network") == "YES",
+            "route": properties.get("bike_route_name") or "",
             "street": properties.get("street_name") or "",
+            "segment": properties.get("street_segment_type") or "",
+            "one_way": properties.get("bikeway_direction") == "OW",
             "line": [[round(lon, DECIMALS), round(lat, DECIMALS)] for lon, lat in geometry["coordinates"]],
         })
     return lines
+
+
+def _simplify(line: list[list[float]], tolerance_m: float = SIMPLIFY_M) -> list[list[float]]:
+    """Drops the points of a line that move it by less than tolerance_m (Douglas-Peucker)."""
+    if len(line) < 3:
+        return line
+    m_lon = 111_320 * math.cos(math.radians(line[0][1]))
+    xy = [(lon * m_lon, lat * 111_320) for lon, lat in line]
+    keep = [False] * len(line)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(line) - 1)]
+    while stack:
+        first, last = stack.pop()
+        (x0, y0), (x1, y1) = xy[first], xy[last]
+        span = math.hypot(x1 - x0, y1 - y0) or 1e-9
+        far, index = 0.0, None
+        for i in range(first + 1, last):
+            off = abs((x1 - x0) * (y0 - xy[i][1]) - (x0 - xy[i][0]) * (y1 - y0)) / span
+            if off > far:
+                far, index = off, i
+        if index is not None and far > tolerance_m:
+            keep[index] = True
+            stack += [(first, index), (index, last)]
+    return [point for point, kept in zip(line, keep) if kept]
+
+
+def _line(geometry: dict | None) -> list[list[float]] | None:
+    """Returns a LineString's points rounded and simplified, or None for other shapes."""
+    if not geometry or geometry.get("type") != "LineString":
+        return None
+    return _simplify([[round(lon, DECIMALS), round(lat, DECIMALS)] for lon, lat in geometry["coordinates"]])
+
+
+def parse_streets(public: list[dict], non_city: list[dict], one_way: list[dict]) -> list[dict]:
+    """Combines the City's streets and the roads it does not run into one network.
+
+    Args:
+        public: GeoJSON features of the public-streets dataset (hblock,
+            streetuse), one per block.
+        non_city: GeoJSON features of the non-city-streets dataset
+            (streetname, type: "Private" or "Other Non-City"), such as
+            Stanley Park Drive and the bridges. Highways are left out.
+        one_way: GeoJSON features of the one-way-streets dataset; they repeat
+            blocks of public, with the same lines.
+
+    Returns:
+        One dict per block: use ("Residential", "Collector", "Secondary
+        Arterial", "Arterial", "Recreational", "Private road" or "Other
+        road"), street, one_way and line (a list of [lon, lat] points).
+    """
+    one_way_lines = {
+        tuple(map(tuple, line)) for feature in one_way if (line := _line(feature.get("geometry")))
+    }
+    blocks = []
+    for feature in public:
+        properties = feature.get("properties") or {}
+        line = _line(feature.get("geometry"))
+        if line and properties.get("streetuse") not in NOT_OPEN:
+            blocks.append({
+                "use": properties.get("streetuse") or "Residential", "street": properties.get("hblock") or "",
+                "one_way": tuple(map(tuple, line)) in one_way_lines, "line": line,
+            })
+    for feature in non_city:
+        properties = feature.get("properties") or {}
+        line = _line(feature.get("geometry"))
+        name = properties.get("streetname") or ""
+        if line and name not in NO_BIKES:
+            use = "Private road" if properties.get("type") == "Private" else "Other road"
+            blocks.append({"use": use, "street": name.title(), "one_way": False, "line": line})
+    return blocks
 
 
 def parse_sights(parks: list[dict], art: list[dict], culture: list[dict]) -> pd.DataFrame:
@@ -139,7 +222,7 @@ def parse_sights(parks: list[dict], art: list[dict], culture: list[dict]) -> pd.
 
 
 def download() -> None:
-    """Downloads the three datasets and writes them to DATA_DIR.
+    """Downloads the datasets and writes them to DATA_DIR.
 
     Raises:
         requests.RequestException: If the City's API cannot be reached.
@@ -162,6 +245,14 @@ def download() -> None:
     )
     sights.to_csv(SIGHTS_FILE, index=False, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
     logger.info("%d sights", len(sights))
+
+    streets = parse_streets(
+        fetch_json(f"{API}/public-streets/exports/geojson")["features"],
+        fetch_json(f"{API}/non-city-streets/exports/geojson")["features"],
+        fetch_json(f"{API}/one-way-streets/exports/geojson")["features"],
+    )
+    STREETS_FILE.write_text(json.dumps(streets, separators=(",", ":")), encoding="utf-8")
+    logger.info("%d street blocks", len(streets))
 
 
 @cache
@@ -189,6 +280,15 @@ def sights() -> pd.DataFrame:
         logger.warning("%s is missing: run python -m mobi.citydata", SIGHTS_FILE)
         return pd.DataFrame(columns=["kind", "name", "detail", "lat", "lon"])
     return pd.read_csv(SIGHTS_FILE)
+
+
+@cache
+def streets() -> tuple[dict, ...]:
+    """Reads the streets file; empty if it is missing."""
+    if not STREETS_FILE.exists():
+        logger.warning("%s is missing: run python -m mobi.citydata", STREETS_FILE)
+        return ()
+    return tuple(json.loads(STREETS_FILE.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ It has four layers, each a single responsibility.
 | Mobi GBFS 2.3 feed (`gbfs.kappa.fifteen.eu`) | `station_status`: bikes and free docks per station; `station_information`: name, location, capacity | status every 10 min; station metadata hourly |
 | Open-Meteo forecast API | Hourly temperature, precipitation and wind for downtown Vancouver, one day back and two days ahead | hourly |
 | Open-Meteo forecast and air-quality APIs (dashboard only) | The next 12 hours of weather and PM2.5 for each area, for the riding warnings | every 10 min, cached |
-| City of Vancouver open data (dashboard only) | Public trees of seven allergy genera, bike routes, parks, public art, museums and theatres | downloaded by hand with `python -m mobi.citydata`, kept in `src/mobi/data/` |
+| City of Vancouver open data (dashboard only) | Public trees of seven allergy genera, bike routes, streets (City, non-City and one-way), parks, public art, museums and theatres | downloaded by hand with `python -m mobi.citydata`, kept in `src/mobi/data/` |
 
 Weather and station metadata change slowly, so they are fetched at most once
 per hour. This also keeps the shared GitHub runner IPs under Open-Meteo's
@@ -105,13 +105,14 @@ page was open, which spends the free plan's compute hours.
 The page has two parts, one per audience, and an Admin tab. Labels avoid the
 team's jargon ("van loads" and "bikes to move", not "trips" or "rebalancing"),
 because the first readers outside the team did not follow it. An area filter
-above the tabs applies to all of them:
+above the tabs applies to all of them except Plan a ride:
 
 | Tab | Panels | Audience |
 |---|---|---|
 | Bike inventory › Right now | headline numbers (no bikes, no free docks, money lost today, bikes to move next hour); station map by state (no bikes, few bikes, OK, few free docks, no free docks), filterable; next five van loads; tomorrow's plan. "Full list of bike moves, and settings": summary, all van loads, stations expected to run out. Controls: map filter, problem, van capacity, van loads possible | operations staff |
 | Bike inventory › Plan ahead | tomorrow's rain and expected riding; rain effect by part of the day; stations ranked by money lost in 7 days; weekday flow maps, net flow and fill level by area and hour | planner |
 | Riding safely | next-hour verdict for the city; per-area weather, air quality and warnings; hay fever card; station map coloured by its area's verdict or by allergy trees nearby, with bike routes and sights; the next 8 hours; riding tips. Controls: map colours, map layers | riders |
+| Plan a ride | the next hour at both ends; up to four routes compared (length, time, share on bike routes and on busy streets, allergy trees in flower, sights); route map with the sights near the routes. Controls: from and to station, swap | riders |
 | Bike inventory › One station | one station's bikes and forecasts, and the forecast it uses. Controls: station, period, forecasts shown | both |
 | Admin | status board (data age, completeness, stations, weather, model vs baseline, scoring backlog, database size); snapshots collected per day; stations reporting; forecast accuracy panels (error versus the baseline, predicted versus actual, error per hour and by area, training runs, forecast used per station). Controls: period or custom dates | data team, operations |
 
@@ -138,11 +139,35 @@ birch, willow and oak, January to June) and counts them within 200 m of each
 station in the City's public tree inventory. Out of season it counts all of
 them and says which start next.
 
-**City data** (`citydata.py`). Trees, bike routes and sights change a few times
-a year, so they are kept as files in `src/mobi/data/` (about 1.1 MB) and
-updated by running `python -m mobi.citydata`. The map draws the bike routes as
-two line traces (all-ages routes and the rest), which keeps the map about
-270 KB with every layer on.
+**City data** (`citydata.py`). Trees, bike routes, sights and streets change a
+few times a year, so they are kept as files in `src/mobi/data/` (about 3.4 MB,
+2.2 MB of it streets) and updated by running `python -m mobi.citydata`. The
+map draws the bike routes as two line traces (all-ages routes and the rest),
+which keeps the map about 270 KB with every layer on.
+
+**Plan a ride** (`routes.py`). The planner needs no routing service: it joins
+the City's 17,000 street blocks, the roads the City does not run (Stanley Park
+Drive, the bridges; not the highways) and its bike routes, including the
+off-street paths, into one network. Line ends within 8 m meet at one corner,
+which links the bike routes to the streets. Each way is an all-ages bike
+route, another bike route, a quiet street or a busy street (arterials and
+collectors without a bike route). There is no free live traffic feed for
+Vancouver, so the street type stands in for traffic. The network is built once
+per process (about a second) and a ride takes about 0.1 s (Dijkstra in
+Python, four times):
+
+- most direct: metres only;
+- calmest: a metre costs 1.0 on all-ages routes, 1.15 on other bike routes,
+  1.3 on quiet streets and 2.5 on busy ones, and 1.5 times more on one-way
+  streets, whose direction the data does not give;
+- fewest allergy trees: the calmest costs, plus 30 m for each tree in flower
+  within 15 m;
+- most scenic: the calmest costs, with the Seaside route, greenways,
+  off-street paths and ways near parks 40 % cheaper.
+
+Routes that come out the same are shown once. Stations more than 300 m from
+the network cannot be routed, which today means UBC, whose campus roads are
+not in the City's data.
 
 **Money lost** (`planning.station_losses`). A station's rentals per hour are
 the bikes riders took (drops of 1 to 7 bikes between snapshots) divided by the

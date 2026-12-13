@@ -56,13 +56,18 @@ the result into a list of bike moves.
   flower this month and counts them within 200 m of each station, from the
   City of Vancouver's tree inventory. The station map can also show the
   City's bike routes and sights (parks, public art, museums and theatres).
+- **Plans rides between two stations** on the City's streets and bike
+  routes, and compares the calmest, the most direct, the one past the fewest
+  allergy trees in flower and the most scenic: length, time, share on bike
+  routes and on busy streets, trees in flower and sights along the way.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 
 ## Dashboard
 
 Two parts, one for each audience, and an Admin tab for the technical detail,
-refreshed every minute. An area filter at the top applies to all of them.
+refreshed every minute. An area filter at the top applies to all of them
+except Plan a ride.
 
 | Tab | For | Shows |
 |---|---|---|
@@ -70,6 +75,7 @@ refreshed every minute. An area filter at the top applies to all of them.
 | Bike inventory › Plan ahead | planners | tomorrow's rain by hour with the riding expected; how rain changes riding in each part of the day; the 20 stations that lost the most money in 7 days; weekday flow maps and fill level by area and hour |
 | Bike inventory › One station | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
 | Riding safely | riders | the verdict for the next hour across the city; a card per area with its weather, air quality and warnings; a hay fever card (allergy trees in flower, stations with the most nearby); a station map coloured by its area's verdict or by allergy trees nearby, with bike routes and sights; the next 8 hours; tips before every ride |
+| Plan a ride | riders | pick two stations; up to four routes between them on a map, compared by length, time, share on bike routes and on busy streets, allergy trees in flower and sights along the way; the next hour's verdict and air quality at both ends |
 | Admin | data team, operations | status tiles (data age, completeness, stations, weather, model, scoring, database size); data collected per day; stations reporting; forecast accuracy (error versus the baseline over time, predicted versus actual, error per hour and area, training runs, forecast used per station) |
 
 ## Quick start
@@ -193,8 +199,9 @@ into findings and recommendations for Mobi's operations.
 │   ├── planning.py        money lost per station; rain effect and tomorrow's plan
 │   ├── safety.py          next-hour weather and air-quality warnings, per area
 │   ├── allergy.py         hay fever: trees in flower, allergy trees near stations
-│   ├── citydata.py        City of Vancouver trees, bike routes and sights
+│   ├── citydata.py        City of Vancouver trees, bike routes, sights, streets
 │   ├── data/              those datasets, downloaded by citydata.py
+│   ├── routes.py          ride planner on the City's streets and bike routes
 │   ├── queries.py         read-only, cached queries behind the dashboard
 │   └── app.py             Gradio dashboard (entry point)
 ├── simulation/            offline network: generator, replay, station list
@@ -242,7 +249,7 @@ chosen.
   [GBFS feed](https://gbfs.kappa.fifteen.eu/gbfs/2.3/mobi/en/gbfs.json).
 - Weather and air quality: [Open-Meteo](https://open-meteo.com/), licensed
   under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- Street trees, bike routes, parks, public art and cultural spaces:
+- Street trees, bike routes, streets, parks, public art and cultural spaces:
   [City of Vancouver Open Data](https://opendata.vancouver.ca/). Contains
   information licensed under the Open Government Licence – Vancouver.
 - Map tiles: © [OpenStreetMap](https://www.openstreetmap.org/copyright)
