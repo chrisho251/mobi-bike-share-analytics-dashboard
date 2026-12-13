@@ -64,11 +64,12 @@ features from the pitch" below.
 - [x] **Remove leftover files.** `neon.ts`, `package.json`,
   `package-lock.json`, `src/test/` and `src/scripts/` were removed on
   29 November.
-- [ ] **Delete merged branches.** `feat/bounded-history`,
-  `feat/rebalance-full-stations`, `feat/db-size-and-flows` and
-  `integrate/audience-and-flows` are fully in `main`. So is
-  `feat/riding-safely` (checked 12 December): it was squashed, so git does
-  not show it as merged, but every change on it is in `main`.
+- [x] **Delete merged branches.** `feat/bounded-history`,
+  `feat/rebalance-full-stations`, `feat/db-size-and-flows`,
+  `integrate/audience-and-flows` and `feat/riding-safely` were deleted on
+  13 December, locally and on GitHub. `feat/riding-safely` was squashed, so
+  git did not show it as merged; a trial merge into its squash commit
+  (`8d9bee4`) added nothing.
 
 ### Follow-ups to recent changes
 
