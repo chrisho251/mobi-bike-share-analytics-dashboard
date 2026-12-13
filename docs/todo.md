@@ -1,6 +1,6 @@
 # Work in progress
 
-What is left to do, and findings worth keeping. Last updated 6 December
+What is left to do, and findings worth keeping. Last updated 12 December
 2026.
 
 The course submission was due on 29 November. The report
@@ -8,8 +8,13 @@ The course submission was due on 29 November. The report
 and references. On 5 and 6 December the dashboard was redesigned around a
 dispatcher's day. On 6 December, for the pitch to the Applied Research Centre
 on 9 December, it was split into two parts, Bike inventory (for Mobi staff)
-and Riding safely (for riders, with weather warnings), and Neon's use was cut
-(branch `feat/riding-safely`).
+and Riding safely (for riders, with weather warnings), and Neon's use was cut.
+That work was squashed onto `main` the same day as commit `8d9bee4`.
+
+The pitch deck's last slide proposes six rider features: hay fever, air
+quality, traffic, bike routes, sights and views, and an AI guide. They are
+being built on `feat/rider-features`, which starts from `main`; see "Rider
+features from the pitch" below.
 
 ## To do
 
@@ -22,11 +27,15 @@ and Riding safely (for riders, with weather warnings), and Neon's use was cut
   conflicts with `main` in `README.md`, `docs/architecture.md` and `app.py`;
   its table belongs in the Admin tab's "Forecast accuracy" panel now.
 
-### Live dashboard, before the rehearsal on 8 December
+### Live dashboard
 
-- [ ] **Merge and deploy `feat/riding-safely`**, then open every tab on the
-  live site. The planning module (money lost, rain effect, tomorrow's plan)
-  and the redesign of 5 December have not yet run against live data.
+- [x] **Merge and deploy `feat/riding-safely`.** It was squashed onto `main`
+  on 6 December (`8d9bee4`), and Render redeploys on every push to `main`.
+  `main` has three fixes since: overdue forecasts, UBC station labels and the
+  layout.
+- [ ] **Open every tab on the live site.** The planning module (money lost,
+  rain effect, tomorrow's plan) and the redesign of 5 December have not yet
+  been checked against live data.
 - [x] **The public link works.** It is `mobi-dashboard-egfw.onrender.com`
   (from `docs/deploy-render.md`), not the guess `mobi-dashboard.onrender.com`.
   On 6 December it answered after a 62-second cold start: wake it a minute
@@ -57,7 +66,9 @@ and Riding safely (for riders, with weather warnings), and Neon's use was cut
   29 November.
 - [ ] **Delete merged branches.** `feat/bounded-history`,
   `feat/rebalance-full-stations`, `feat/db-size-and-flows` and
-  `integrate/audience-and-flows` are fully in `main`.
+  `integrate/audience-and-flows` are fully in `main`. So is
+  `feat/riding-safely` (checked 12 December): it was squashed, so git does
+  not show it as merged, but every change on it is in `main`.
 
 ### Follow-ups to recent changes
 
@@ -119,6 +130,56 @@ and Riding safely (for riders, with weather warnings), and Neon's use was cut
   rentals, so some refills can wait. Tomorrow's plan already uses the rain
   effect; the "Right now" screen does not.
 
+### Rider features from the pitch (`feat/rider-features`)
+
+From the last slide of the pitch deck. None of these needs the database:
+data that do not change are kept as files in the repository, and live data
+are fetched and cached the way the weather warnings are, so Neon's quota is
+not touched. The order is the build order.
+
+**Step 1: on the Riding safely tab, with free data only**
+
+- [ ] **Air quality.** Add a PM2.5 warning per area to `safety.py`, from
+  Open-Meteo's free air-quality API (same six area points, same cache). Show
+  it as BC's AQHI-Plus, the hourly PM2.5 divided by 10 and rounded up (from
+  the literature review). Environment Canada's official AQHI for Metro
+  Vancouver is a free alternative.
+- [ ] **Hay fever.** Count the allergy-causing street trees near each station
+  from Vancouver's public tree inventory, and warn when they are in flower
+  (alder from about January, birch, oak and plane trees in spring). The
+  inventory does not change often, so download it once and keep the trees
+  needed as a file. The warning comes from where trees are and a flowering
+  calendar, not measured pollen, and the dashboard must say so.
+- [ ] **Bike routes.** Draw Vancouver's bikeway network on the Riding safely
+  map and highlight the routes the city rates safe for all ages and abilities.
+- [ ] **Sights and views.** Public art, cultural spaces and parks as a map
+  layer.
+
+**Step 2: a route planner**
+
+- [ ] **Plan a ride between two stations.** Four features describe a route
+  (the trees along it, bike lanes, quiet streets, sights on the way), and the
+  dashboard cannot plan one yet. A free cycling router such as
+  OpenRouteService (free key) gives two or three routes; score each by
+  allergy trees within about 15 m in season, share on all-ages bikeways, air
+  quality and sights within 100 m.
+- [ ] **Traffic.** No free live traffic feed for Vancouver was found; TomTom,
+  HERE and Google sell one. Until there is a decision, prefer quiet streets
+  using the bikeways' speed limits and street types.
+
+**Step 3: an AI guide**
+
+- [ ] **Answer "which route from A to B is more pleasant?"** Claude, calling
+  the route scorer, weather and air-quality checks as tools. Needs the route
+  planner first, and an API key that costs money for each question.
+
+**Before a company takes it over**
+
+- [ ] **Licences for commercial use** (Chris's data-source check). The City of
+  Vancouver's open data and Environment Canada's data allow commercial use
+  with credit. Open-Meteo's free plan is non-commercial only, which already
+  applies to the weather warnings. OpenRouteService's terms are not checked.
+
 ### More statistics
 
 - [x] **Where bikes flow from and to.** Weekday morning and evening maps of the
@@ -167,3 +228,17 @@ and Riding safely (for riders, with weather warnings), and Neon's use was cut
   0.6 GB a day, 5 GB lasts about 9 days. A run every 10 minutes also keeps the
   database awake for roughly 94 compute-hours a month, if it idles after 5
   minutes at the smallest size.
+- **Free data for the rider features** (checked 12 December):
+  - Open-Meteo's air-quality API returns hourly PM2.5 for Vancouver (3 to
+    9 µg/m³ that day). Its pollen values are empty here: they cover Europe
+    only. No free measured pollen count for Vancouver was found, which
+    matches the literature review (pollen data are scarce in Canada).
+  - Vancouver's public tree inventory (`public-trees`) has 184,190 trees with
+    genus and coordinates, including 609 alders, 1,742 birches, 8,971 oaks,
+    2,351 plane trees, 7,937 ashes, 6,756 hornbeams and 231 hazels.
+  - Vancouver's `bikeways` dataset has 3,774 segments with their geometry, an
+    all-ages-and-abilities flag and the speed limit.
+  - Vancouver's open data also has 751 public art pieces, 1,942 cultural
+    spaces and 218 parks.
+  - Environment Canada's AQHI observations and forecasts for Metro Vancouver
+    areas are free through `api.weather.gc.ca`.
