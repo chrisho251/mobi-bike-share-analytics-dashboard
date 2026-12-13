@@ -13,7 +13,7 @@ Every component runs on a free tier.
 | Dashboard | Gradio 6, Plotly | Python-only web UI with timers and tabs; interactive charts and an OpenStreetMap station map. |
 | Hosting | Render (free web service) | Public URL for the dashboard; installs the lean `requirements-dashboard.txt` (no scikit-learn). Sleeps after 15 minutes without visitors. |
 | Testing | pytest | Unit and end-to-end tests on throwaway SQLite databases. |
-| Data sources | Mobi GBFS 2.3, Open-Meteo | Public, no key required. Open-Meteo data is CC BY 4.0. |
+| Data sources | Mobi GBFS 2.3, Open-Meteo, City of Vancouver Open Data | Public, no key required. Open-Meteo data is CC BY 4.0; the City's data is under the Open Government Licence – Vancouver. |
 
 ## Dependency groups
 

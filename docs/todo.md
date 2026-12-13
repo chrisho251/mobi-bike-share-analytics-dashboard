@@ -145,20 +145,28 @@ not yet merged)
   divided by 10 and rounded up. It shows in the area table, the hourly tiles
   and the map, and warns from 4 (a tip for people with asthma or a heart or
   lung condition), 7 (ride gently) and above 10 (dangerous).
-- [ ] **Hay fever.** Count the allergy-causing street trees near each station
-  from Vancouver's public tree inventory, and warn when they are in flower
-  (alder from about January, birch, oak and plane trees in spring). The
-  inventory does not change often, so download it once and keep the trees
-  needed as a file. The warning comes from where trees are and a flowering
-  calendar, not measured pollen, and the dashboard must say so.
+- [x] **Hay fever.** `allergy.py` names the allergy trees usually in flower
+  this month and counts them within 200 m of each station. The trees are the
+  ones UBC names for the Lower Mainland (alder, birch, willow, cottonwood,
+  oak, cedar) plus hazel; maples are left out. A card lists the stations with
+  the most, and the map can colour stations by them. Out of season (July to
+  December) it counts every allergy tree and says which start next.
 - [ ] **Bike routes.** Draw Vancouver's bikeway network on the Riding safely
   map and highlight the routes the city rates safe for all ages and abilities.
 - [ ] **Sights and views.** Public art, cultural spaces and parks as a map
   layer.
+- [ ] **Check the flowering months.** The months in `allergy.POLLEN_TREES`
+  follow the order local allergists give (hazel, alder, birch, oak) and UBC's
+  February-to-June season, but no month-by-month calendar for Vancouver was
+  found. Aerobiology Research Laboratories, which counts pollen in Canada,
+  may have one.
 - [ ] **Air quality is a model.** Open-Meteo's PM2.5 for North America comes
   from a global model on a coarse grid. Compare it with Environment Canada's
   measured AQHI for Metro Vancouver during the next smoke event, or switch to
   that.
+- [ ] **Update the City data now and then.** `python -m mobi.citydata`
+  downloads the trees again into `src/mobi/data/` (12 December: 20,037
+  trees).
 
 **Step 2: a route planner**
 

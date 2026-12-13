@@ -52,6 +52,9 @@ the result into a list of bike moves.
   riding) with advice for rain, snow, ice, wind, fog, darkness and air
   quality. It reads Open-Meteo directly, so it keeps working if the database
   is down.
+- **Helps riders with hay fever.** It names the allergy trees that usually
+  flower this month and counts them within 200 m of each station, from the
+  City of Vancouver's tree inventory.
 - **Runs offline** on a simulated network with real station locations, so the
   dashboard and the forecasting code can be explored without credentials.
 
@@ -65,7 +68,7 @@ refreshed every minute. An area filter at the top applies to all of them.
 | Bike inventory › Right now | Mobi's operations staff | four headline numbers (stations with no bikes, with no free docks, money lost today, bikes to move next hour); a station map by state; the next five van loads in words; tomorrow's plan from the weather forecast. "Full list of bike moves, and settings" opens every van load, the stations expected to run out and the controls (problem, van capacity, van loads possible) |
 | Bike inventory › Plan ahead | planners | tomorrow's rain by hour with the riding expected; how rain changes riding in each part of the day; the 20 stations that lost the most money in 7 days; weekday flow maps and fill level by area and hour |
 | Bike inventory › One station | both | one station's bikes over 1 to 7 days with the forecasts made an hour earlier, and which forecast it uses |
-| Riding safely | riders | the verdict for the next hour across the city; a card per area with its weather, air quality and warnings; a station map coloured by its area's verdict, with bikes and docks free; the next 8 hours; tips before every ride |
+| Riding safely | riders | the verdict for the next hour across the city; a card per area with its weather, air quality and warnings; a hay fever card (allergy trees in flower, stations with the most nearby); a station map coloured by its area's verdict or by allergy trees nearby, with bikes and docks free; the next 8 hours; tips before every ride |
 | Admin | data team, operations | status tiles (data age, completeness, stations, weather, model, scoring, database size); data collected per day; stations reporting; forecast accuracy (error versus the baseline over time, predicted versus actual, error per hour and area, training runs, forecast used per station) |
 
 ## Quick start
@@ -188,6 +191,9 @@ into findings and recommendations for Mobi's operations.
 │   ├── accuracy.py        summaries of scored forecasts for the dashboard
 │   ├── planning.py        money lost per station; rain effect and tomorrow's plan
 │   ├── safety.py          next-hour weather and air-quality warnings, per area
+│   ├── allergy.py         hay fever: trees in flower, allergy trees near stations
+│   ├── citydata.py        City of Vancouver allergy trees
+│   ├── data/              that dataset, downloaded by citydata.py
 │   ├── queries.py         read-only, cached queries behind the dashboard
 │   └── app.py             Gradio dashboard (entry point)
 ├── simulation/            offline network: generator, replay, station list
@@ -235,5 +241,7 @@ chosen.
   [GBFS feed](https://gbfs.kappa.fifteen.eu/gbfs/2.3/mobi/en/gbfs.json).
 - Weather and air quality: [Open-Meteo](https://open-meteo.com/), licensed
   under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Street trees: [City of Vancouver Open Data](https://opendata.vancouver.ca/).
+  Contains information licensed under the Open Government Licence – Vancouver.
 - Map tiles: © [OpenStreetMap](https://www.openstreetmap.org/copyright)
   contributors.

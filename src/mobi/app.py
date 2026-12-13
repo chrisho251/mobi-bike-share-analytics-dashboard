@@ -9,12 +9,13 @@ Two parts, one per audience, and the technical detail:
                   riding, the stations that lose the most money, weekday flows.
   * One station - one station's bikes and forecasts.
 * Riding safely, for riders: next-hour weather and air-quality warnings for
-  each area.
+  each area, and allergy trees in flower near each station.
 * Admin - pipeline health and forecast accuracy.
 
 Run with: uv run --extra app python -m mobi.app
 """
 
+import calendar
 import html
 import logging
 import math
@@ -29,7 +30,7 @@ import requests
 from plotly.subplots import make_subplots
 from sqlalchemy.exc import SQLAlchemyError
 
-from mobi import accuracy, actions, config, forecast, planning, queries, safety
+from mobi import accuracy, actions, allergy, citydata, config, forecast, planning, queries, safety
 from mobi.accuracy import ALL_AREAS, CUSTOM_PERIOD, PERIODS
 from mobi.ingest import utcnow
 from mobi.pipeline import PREDICTION_RETENTION, STATUS_RETENTION
@@ -127,7 +128,8 @@ BIKES_INTRO = (
 )
 SAFETY_INTRO = (
     '<div class="mb-intro"><b>For riders.</b> Is it safe to ride in the next hour, and what to watch out for. '
-    "Warnings come from the weather and air-quality forecasts for each area of the city.</div>"
+    "Warnings come from the weather and air-quality forecasts for each area of the city. For hay fever, see "
+    "which allergy trees are in flower and how many grow near each station.</div>"
 )
 PERCENT_COLORBAR = {
     "title": {"text": "Full (%)", "side": "right"},
@@ -713,8 +715,16 @@ SAFETY_NOTE = (
     "so nearby stations share one anyway. "
     "Air quality is Open-Meteo's forecast of fine particles (PM2.5), a model rather than a measurement, shown on "
     "BC's AQHI-Plus scale (PM2.5 in µg/m³ divided by 10, rounded up). During wildfire smoke, also check the official "
-    "AQHI from Environment Canada."
+    "AQHI from Environment Canada. "
+    "Hay fever: there is no free pollen count for Vancouver, so the dashboard shows which allergy trees usually flower "
+    f"this month and counts them within {allergy.RADIUS_M} m of each station from the City's public tree inventory, "
+    "mostly street trees; trees on private land are not in it. "
+    f"Trees: City of Vancouver open data. {citydata.ATTRIBUTION}"
 )
+COLOUR_WEATHER, COLOUR_HAY_FEVER = "Riding weather", "Hay fever trees nearby"
+# Hay fever bands, from none (grey) to many trees (dark brown).
+HAY_COLORS = dict(zip([label for _, label in allergy.BANDS], ["#cfd6dc", "#f3cf7a", "#e0922f", "#9c4f12"]))
+HAY_STATIONS_SHOWN = 5
 
 
 @queries.ttl_cache()
@@ -879,64 +889,169 @@ def _air_line(pm25: float) -> str:
     return "" if index is None else f"<br>🫁 air {index}"
 
 
-def safety_map(outlook: pd.DataFrame, area: str) -> go.Figure | None:
-    """Maps the stations coloured by their area's safety level, with bikes to rent.
+def hay_fever_counts(stations: pd.DataFrame, month: int) -> tuple[pd.DataFrame, list[str], bool]:
+    """Counts the allergy trees near each station for the hay fever card and map.
 
     Args:
-        outlook: Output of safety.area_outlook.
+        stations: Stations with station_id, lat and lon (queries.overview()).
+        month: The current month, 1 to 12.
+
+    Returns:
+        A tuple (stations with one count column per genus, total and trees,
+        a phrase such as "12 oak, 3 birch"; the genera counted; whether they
+        are in flower now). Out of season every allergy genus is counted.
+    """
+    genera, in_season = allergy.map_genera(month)
+    if stations.empty:
+        return stations, genera, in_season
+    hay = stations.merge(allergy.trees_near(stations, citydata.allergy_trees(), genera), on="station_id")
+    hay["trees"] = [
+        ", ".join(
+            f"{count} {allergy.POLLEN_TREES[genus][0]}"
+            for count, genus in sorted(((int(row[genus]), genus) for genus in genera), reverse=True) if count
+        ) or "none"
+        for _, row in hay.iterrows()
+    ]
+    return hay, genera, in_season
+
+
+def hay_fever_card(hay: pd.DataFrame, genera: list[str], in_season: bool, month: int, area: str) -> str:
+    """Says which allergy trees are in flower and where most of them grow.
+
+    Args:
+        hay: Output of hay_fever_counts, filtered to the area; may be empty.
+        genera: The genera counted.
+        in_season: Whether they are in flower now.
+        month: The current month, 1 to 12.
         area: An area name, or ALL_AREAS.
 
     Returns:
-        A Plotly map, or None without weather or station data.
+        An HTML card.
     """
-    if outlook.empty:
-        return None
-    try:
-        stations = filter_area(queries.overview(), area)
-    except SQLAlchemyError:
-        logger.exception("station data unavailable")
-        return None
+    radius = allergy.RADIUS_M
+    if in_season:
+        lead = f"<b>Usually in flower now:</b> {allergy.names(genera)}."
+        ranking = f"Most of these trees within {radius} m"
+    else:
+        upcoming = ", then ".join(
+            f"{allergy.names(starting)} in {calendar.month_name[start]}" for start, starting in allergy.coming_up(month)
+        )
+        lead = f"<b>No allergy trees flower in {calendar.month_name[month]}.</b> Next: {upcoming}."
+        ranking = f"Most allergy trees within {radius} m, for when they flower"
+    body = ""
+    if not hay.empty:
+        top = hay[hay["total"] > 0].sort_values(["total", "name"], ascending=[False, True]).head(HAY_STATIONS_SHOWN)
+        items = "".join(
+            f'<li><b>{html.escape(row.name)}</b>: {row.total} tree{"" if row.total == 1 else "s"} '
+            f'<span class="mb-muted">({html.escape(row.trees)})</span></li>'
+            for row in top.itertuples()
+        )
+        none = int((hay["total"] == 0).sum())
+        where = "the network" if area == ALL_AREAS else html.escape(area)
+        body = (
+            (f'<div class="sf-sub">{ranking}</div><ul class="sf-alerts">{items}</ul>' if items else "")
+            + f'<p class="mb-muted">{none} of {len(hay)} stations in {where} have none within {radius} m.</p>'
+        )
+    return (
+        f'<div class="mb-card"><div class="mb-card-title">🌳 Hay fever</div><p class="sf-lead">{lead}</p>{body}'
+        f'<p class="mb-note">Usual flowering months for the Lower Mainland, not a pollen count. Colour the map by '
+        f'"{COLOUR_HAY_FEVER}" to see every station.</p></div>'
+    )
+
+
+def safety_map(
+    stations: pd.DataFrame, outlook: pd.DataFrame, hay: pd.DataFrame, area: str,
+    colour_by: str, in_season: bool,
+) -> go.Figure | None:
+    """Maps the stations, coloured by their area's safety level or by allergy trees nearby.
+
+    Args:
+        stations: Output of queries.overview(), filtered to the area.
+        outlook: Output of safety.area_outlook; may be empty.
+        hay: Output of hay_fever_counts for the same stations.
+        area: An area name, or ALL_AREAS.
+        colour_by: COLOUR_WEATHER or COLOUR_HAY_FEVER.
+        in_season: Whether the trees counted in hay are in flower now.
+
+    Returns:
+        A Plotly map, or None without the data its colours need.
+    """
     if stations.empty:
         return None
-    frame = stations.merge(outlook[["area", "level", "sky", "temperature", "precipitation", "gusts", "pm2_5"]], on="area")
-    frame["safety"] = frame["level"].map(safety.LEVEL_WORDS)
-    frame["air"] = [str(safety.aqhi_plus(pm25) or "–") for pm25 in frame["pm2_5"]]
-    colors = {safety.LEVEL_WORDS[level]: style["color"] for level, style in LEVEL_STYLE.items()}
-    figure = px.scatter_map(
-        frame, lat="lat", lon="lon", color="safety", color_discrete_map=colors,
-        category_orders={"safety": list(dict.fromkeys(safety.LEVEL_WORDS.values()))},
-        hover_name="name",
-        hover_data={
-            "sky": True, "temperature": ":.0f", "precipitation": ":.1f", "gusts": ":.0f", "air": True,
-            "num_bikes": True, "num_docks": True, "safety": False, "lat": False, "lon": False, "pm2_5": False,
-        },
-        labels={
-            "sky": "Next hour", "temperature": "°C", "precipitation": "Rain (mm)", "gusts": "Gusts (km/h)",
-            "air": "Air (AQHI-Plus)", "num_bikes": "Bikes to rent", "num_docks": "Free docks",
-        },
-    )
+    radius = allergy.RADIUS_M
+    if colour_by == COLOUR_HAY_FEVER:
+        if hay.empty:
+            return None
+        frame = hay.assign(band=hay["total"].map(allergy.band))
+        legend_title = f"Trees in flower within {radius} m:" if in_season else f"Allergy trees within {radius} m:"
+        points = px.scatter_map(
+            frame, lat="lat", lon="lon", color="band", color_discrete_map=HAY_COLORS,
+            category_orders={"band": list(HAY_COLORS)}, hover_name="name",
+            hover_data={"trees": True, "num_bikes": True, "band": False, "lat": False, "lon": False},
+            labels={"trees": f"Within {radius} m", "num_bikes": "Bikes to rent"},
+        )
+    else:
+        if outlook.empty:
+            return None
+        frame = stations.merge(outlook[["area", "level", "sky", "temperature", "precipitation", "gusts", "pm2_5"]], on="area")
+        frame["safety"] = frame["level"].map(safety.LEVEL_WORDS)
+        frame["air"] = [str(safety.aqhi_plus(pm25) or "–") for pm25 in frame["pm2_5"]]
+        colors = {safety.LEVEL_WORDS[level]: style["color"] for level, style in LEVEL_STYLE.items()}
+        legend_title = ""
+        points = px.scatter_map(
+            frame, lat="lat", lon="lon", color="safety", color_discrete_map=colors,
+            category_orders={"safety": list(dict.fromkeys(safety.LEVEL_WORDS.values()))},
+            hover_name="name",
+            hover_data={
+                "sky": True, "temperature": ":.0f", "precipitation": ":.1f", "gusts": ":.0f", "air": True,
+                "num_bikes": True, "num_docks": True, "safety": False, "lat": False, "lon": False, "pm2_5": False,
+            },
+            labels={
+                "sky": "Next hour", "temperature": "°C", "precipitation": "Rain (mm)", "gusts": "Gusts (km/h)",
+                "air": "Air (AQHI-Plus)", "num_bikes": "Bikes to rent", "num_docks": "Free docks",
+            },
+        )
+    figure = points
     figure.update_traces(marker={"size": 12, "opacity": 0.9})
     figure.update_layout(
         height=460, margin={"l": 0, "r": 0, "t": 0, "b": 0},
         map={"style": "carto-positron", **map_view(frame, area, width=540, height=460)},
-        legend={"orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)", "title_text": ""},
+        legend={
+            "orientation": "h", "y": 0.01, "x": 0.01, "bgcolor": "rgba(255,255,255,0.85)",
+            "title": {"text": legend_title, "side": "top"},
+        },
         font={"family": "Inter, system-ui, sans-serif", "color": INK, "size": 14},
     )
     return figure
 
 
-def refresh_safety(area: str) -> tuple:
+def refresh_safety(area: str, colour_by: str = COLOUR_WEATHER) -> tuple:
     """Recomputes the Riding safely tab.
 
     Args:
         area: An area name, or ALL_AREAS.
+        colour_by: COLOUR_WEATHER or COLOUR_HAY_FEVER, for the map.
 
     Returns:
-        The banner, the area cards, the hourly strip and the map.
+        The banner, the area cards, the hourly strip, the map and the hay
+        fever card.
     """
     weather = safety.add_air(area_weather(), area_air())
     outlook = safety.area_outlook(weather, utcnow()) if not weather.empty else pd.DataFrame()
-    return safety_banner(outlook), area_cards(outlook, area), hours_strip(weather, area), safety_map(outlook, area)
+    try:
+        stations = filter_area(queries.overview(), area)
+    except SQLAlchemyError:
+        logger.exception("station data unavailable")
+        stations = pd.DataFrame()
+    month = _local(utcnow()).month
+    hay, genera, in_season = hay_fever_counts(stations, month)
+    return (
+        safety_banner(outlook),
+        area_cards(outlook, area),
+        hours_strip(weather, area),
+        safety_map(stations, outlook, hay, area, colour_by, in_season),
+        hay_fever_card(hay, genera, in_season, month, area),
+    )
 
 
 # ------------------------------------------------------------ Forecast Accuracy
@@ -1729,6 +1844,8 @@ button[role="tab"] {{font-size: 18px !important; font-weight: 700 !important; pa
 .sf-stats {{font-size: 14px; color: {MUTED}; margin: 2px 0 6px;}}
 .sf-alerts {{margin: 0; padding-left: 0; list-style: none; font-size: 16px; color: {INK};}}
 .sf-alerts li {{margin: 4px 0;}}
+.sf-lead {{font-size: 16px; color: {INK}; margin: 0 0 10px;}}
+.sf-sub {{font-size: 15px; font-weight: 700; color: {MUTED}; margin: 6px 0 4px;}}
 .sf-hours {{display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px;}}
 .sf-hour {{border: 1px solid #e6eaee; border-top: 6px solid; border-radius: 12px; padding: 10px; text-align: center;}}
 .sf-hour-time {{font-size: 16px; font-weight: 700; color: {INK};}}
@@ -1840,7 +1957,11 @@ def build_app() -> gr.Blocks:
             with gr.Row():
                 with gr.Column(scale=3):
                     safety_cards = gr.HTML()
+                    hay_card = gr.HTML()
                 with gr.Column(scale=2):
+                    colour_by = gr.Radio(
+                        [COLOUR_WEATHER, COLOUR_HAY_FEVER], value=COLOUR_WEATHER, label="Colour stations by"
+                    )
                     safety_map_plot = gr.Plot(show_label=False)
                     gr.HTML(SAFETY_TIPS)
             safety_hours = gr.HTML()
@@ -1881,7 +2002,10 @@ def build_app() -> gr.Blocks:
                 [bikes_tab, today_tab], refresh_today, [area, show, risk, van_capacity, trips_available],
                 [cards, map_plot, next_trips, tomorrow, actions_summary, moves_table, risk_table],
             ),
-            ([safety_tab], refresh_safety, [area], [safety_banner_html, safety_cards, safety_hours, safety_map_plot]),
+            (
+                [safety_tab], refresh_safety, [area, colour_by],
+                [safety_banner_html, safety_cards, safety_hours, safety_map_plot, hay_card],
+            ),
             ([plan_tab], refresh_plan, [area], [tomorrow_plot, rain_plot, loss_summary, loss_frame]),
             ([explorer_tab], station_chart, [picker, window, shown], [station_note, station_plot]),
             (
